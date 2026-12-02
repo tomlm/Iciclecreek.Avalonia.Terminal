@@ -54,6 +54,8 @@
                                        ProcessArgs="{TemplateBinding ProcessArgs}"
                                        BufferSize="{TemplateBinding BufferSize}"
                                        ShowCaretOnClick="{TemplateBinding ShowCaretOnClick}"
+                                       CellPixelSize="{TemplateBinding CellPixelSize}"
+                                       DrawBlockGlyphs="{TemplateBinding DrawBlockGlyphs}"
                                        ShortcutMode="{TemplateBinding ShortcutMode}"
                                        ClearSelectionOnTyping="{TemplateBinding ClearSelectionOnTyping}"
                                        LinkClickModifiers="{TemplateBinding LinkClickModifiers}"

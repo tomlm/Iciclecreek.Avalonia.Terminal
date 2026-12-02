@@ -34,11 +34,19 @@ namespace Iciclecreek.Terminal.Skia
         private readonly List<PictureDraw> _draws;
         private int _released;
         private int _unsupported;
+        private readonly Action? _onUnsupported;
 
-        public PictureLayer(List<PictureDraw> draws, Rect bounds)
+        /// <param name="onUnsupported">
+        /// Called once, on the render thread, if the backend will not lease a Skia canvas. The owner falls
+        /// back to DrawImage on its NEXT render, so it has to be asked for one: a picture on a screen that
+        /// nothing else repaints -- an image viewer waiting for a key, with the cursor hidden -- otherwise
+        /// never appears.
+        /// </param>
+        public PictureLayer(List<PictureDraw> draws, Rect bounds, Action? onUnsupported = null)
         {
             _draws = draws;
             Bounds = bounds;
+            _onUnsupported = onUnsupported;
         }
 
         public Rect Bounds { get; }
@@ -60,7 +68,8 @@ namespace Iciclecreek.Terminal.Skia
             var feature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (feature is null)
             {
-                Volatile.Write(ref _unsupported, 1);
+                if (Interlocked.Exchange(ref _unsupported, 1) == 0)
+                    _onUnsupported?.Invoke();
                 return;
             }
 

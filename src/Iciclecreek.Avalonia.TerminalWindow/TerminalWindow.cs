@@ -71,6 +71,14 @@ namespace Iciclecreek.Terminal
                 nameof(BufferSize),
                 defaultValue: 1000);
 
+        /// <inheritdoc cref="TerminalView.DrawBlockGlyphsProperty"/>
+        public static readonly StyledProperty<bool> DrawBlockGlyphsProperty =
+            AvaloniaProperty.Register<TerminalWindow, bool>(nameof(DrawBlockGlyphs), defaultValue: true);
+
+        /// <inheritdoc cref="TerminalView.CellPixelSizeProperty"/>
+        public static readonly StyledProperty<PixelSize?> CellPixelSizeProperty =
+            AvaloniaProperty.Register<TerminalWindow, PixelSize?>(nameof(CellPixelSize));
+
         public static readonly StyledProperty<bool> ShowCaretOnClickProperty =
             AvaloniaProperty.Register<TerminalWindow, bool>(
                 nameof(ShowCaretOnClick),
@@ -256,6 +264,20 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(BufferSizeProperty);
             set => SetValue(BufferSizeProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.DrawBlockGlyphsProperty"/>
+        public bool DrawBlockGlyphs
+        {
+            get => GetValue(DrawBlockGlyphsProperty);
+            set => SetValue(DrawBlockGlyphsProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.CellPixelSizeProperty"/>
+        public PixelSize? CellPixelSize
+        {
+            get => GetValue(CellPixelSizeProperty);
+            set => SetValue(CellPixelSizeProperty, value);
         }
 
         /// <inheritdoc cref="TerminalView.ShowCaretOnClickProperty"/>
@@ -897,6 +919,8 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.OptionsProperty, this.GetObservable(OptionsProperty));
             _terminalControl.Bind(TerminalControl.BufferSizeProperty, this.GetObservable(BufferSizeProperty));
             _terminalControl.Bind(TerminalControl.ShowCaretOnClickProperty, this.GetObservable(ShowCaretOnClickProperty));
+            _terminalControl.Bind(TerminalControl.CellPixelSizeProperty, this.GetObservable(CellPixelSizeProperty));
+            _terminalControl.Bind(TerminalControl.DrawBlockGlyphsProperty, this.GetObservable(DrawBlockGlyphsProperty));
             _terminalControl.Bind(TerminalControl.ShortcutModeProperty, this.GetObservable(ShortcutModeProperty));
             _terminalControl.Bind(TerminalControl.ClearSelectionOnTypingProperty, this.GetObservable(ClearSelectionOnTypingProperty));
             _terminalControl.Bind(TerminalControl.LinkClickModifiersProperty, this.GetObservable(LinkClickModifiersProperty));
