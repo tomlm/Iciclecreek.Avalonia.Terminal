@@ -554,8 +554,11 @@ namespace Iciclecreek.Terminal
         /// Whether a cell is one block character, drawn as rectangles -- see <see cref="BlockGlyphs"/>.
         /// ClusterId 0 is "no cluster": a block with a mark attached is text, and goes to the shaper.
         /// </summary>
-        private static bool IsBlockCell(BufferCell cell)
-            => cell.ClusterId == 0 && BlockGlyphs.IsBlock(cell.CodePoint);
+        private bool IsBlockCell(BufferCell cell)
+            => _drawBlockGlyphs && cell.ClusterId == 0 && BlockGlyphs.IsBlock(cell.CodePoint);
+
+        /// <summary><see cref="DrawBlockGlyphs"/>, read per cell, so mirrored rather than looked up.</summary>
+        private bool _drawBlockGlyphs = true;
 
         /// <summary>
         /// Whether a cell is one codepoint the primary font has no glyph for, so another font has to
@@ -818,6 +821,29 @@ namespace Iciclecreek.Terminal
         /// <para>A font without them is unaffected either way — nothing to turn off, and nothing
         /// is spent looking: see <see cref="LigatureProbe"/>.</para>
         /// </remarks>
+        /// <summary>
+        /// Whether block elements, box-drawing lines and the Powerline arrows are drawn as shapes fitted
+        /// to the cell (see <see cref="BlockGlyphs"/>) rather than from the font. Defaults to
+        /// <see langword="true"/>.
+        /// </summary>
+        /// <remarks>
+        /// Turn it off where the drawing surface cannot divide a cell. Under a console UI such as
+        /// Consolonia a cell is the smallest thing that can be filled, so a line a fraction of a cell
+        /// wide becomes a solid block; as text, the outer terminal draws the character from its own
+        /// font. Live: a change drops the cached runs built the other way.
+        /// </remarks>
+        public static readonly StyledProperty<bool> DrawBlockGlyphsProperty =
+            AvaloniaProperty.Register<TerminalView, bool>(
+                nameof(DrawBlockGlyphs),
+                defaultValue: true);
+
+        /// <inheritdoc cref="DrawBlockGlyphsProperty"/>
+        public bool DrawBlockGlyphs
+        {
+            get => GetValue(DrawBlockGlyphsProperty);
+            set => SetValue(DrawBlockGlyphsProperty, value);
+        }
+
         public static readonly StyledProperty<bool> LigaturesProperty =
             AvaloniaProperty.Register<TerminalView, bool>(
                 nameof(Ligatures),
@@ -1133,6 +1159,29 @@ namespace Iciclecreek.Terminal
         /// scrollbar, a programmatic <see cref="ViewportY"/> set, a resize — is invisible until somebody
         /// scrolls that exact way. Sampling covers all of them by construction.
         /// </remarks>
+        /// <summary>
+        /// The size of one character cell in device pixels, for a host that knows it better than the font
+        /// metrics do. <see langword="null"/> (the default) measures it: the cell's layout size times the
+        /// render scaling.
+        /// </summary>
+        /// <remarks>
+        /// <para>This is what an application is told when it asks (CSI 14 t, CSI 16 t), and so the size it
+        /// draws Sixel and Kitty pictures at; it is also how many columns a picture of a given pixel width
+        /// covers. Set it where a layout unit is not a pixel. Under a console UI such as Consolonia, one
+        /// layout unit is a whole character cell, so the measured answer is 1x1 and every picture arrives at
+        /// one pixel per cell. The host terminal knows the real size, and the host application can pass
+        /// it on here.</para>
+        /// </remarks>
+        public static readonly StyledProperty<PixelSize?> CellPixelSizeProperty =
+            AvaloniaProperty.Register<TerminalView, PixelSize?>(nameof(CellPixelSize));
+
+        /// <inheritdoc cref="CellPixelSizeProperty"/>
+        public PixelSize? CellPixelSize
+        {
+            get => GetValue(CellPixelSizeProperty);
+            set => SetValue(CellPixelSizeProperty, value);
+        }
+
         public static readonly StyledProperty<bool> AutoScrollToBottomProperty =
             AvaloniaProperty.Register<TerminalView, bool>(
                 nameof(AutoScrollToBottom),
@@ -2486,6 +2535,20 @@ namespace Iciclecreek.Terminal
             // default forever.
             if (change.Property == AutoScrollToBottomProperty)
                 _autoScroll = change.GetNewValue<bool>();
+
+            // Also before the guard. PublishCellPixelSize does nothing until there is an emulator, and the
+            // emulator publishes on its own once it exists, so an early value is picked up then.
+            if (change.Property == CellPixelSizeProperty)
+                PublishCellPixelSize();
+
+            // Mirrored before the guard for the same reason as AutoScrollToBottom; the caches it would
+            // invalidate do not exist yet either.
+            if (change.Property == DrawBlockGlyphsProperty)
+            {
+                _drawBlockGlyphs = change.GetNewValue<bool>();
+                if (_terminal is not null)
+                    InvalidateRunCaches();
+            }
 
             // Once the emulator exists, this property IS its options, and assigning any other object
             // cannot reconfigure it -- XTerm.NET took its snapshot at construction and reads nothing

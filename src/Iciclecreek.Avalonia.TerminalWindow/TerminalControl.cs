@@ -67,6 +67,14 @@ namespace Iciclecreek.Terminal
         // guarded by `if (_terminalView != null)`, so any value set before the template was applied — which
         // includes every value set from XAML or an object initializer — was silently dropped and never
         // re-applied. Registered here, the value survives and reaches the view through the template.
+        /// <inheritdoc cref="TerminalView.DrawBlockGlyphsProperty"/>
+        public static readonly StyledProperty<bool> DrawBlockGlyphsProperty =
+            AvaloniaProperty.Register<TerminalControl, bool>(nameof(DrawBlockGlyphs), defaultValue: true);
+
+        /// <inheritdoc cref="TerminalView.CellPixelSizeProperty"/>
+        public static readonly StyledProperty<PixelSize?> CellPixelSizeProperty =
+            AvaloniaProperty.Register<TerminalControl, PixelSize?>(nameof(CellPixelSize));
+
         public static readonly StyledProperty<bool> ShowCaretOnClickProperty =
             AvaloniaProperty.Register<TerminalControl, bool>(
                 nameof(ShowCaretOnClick),
@@ -571,6 +579,20 @@ namespace Iciclecreek.Terminal
         /// normal cleanup behaviour.
         /// </summary>
         public void EndReparent() => _terminalView?.EndReparent();
+
+        /// <inheritdoc cref="TerminalView.DrawBlockGlyphsProperty"/>
+        public bool DrawBlockGlyphs
+        {
+            get => GetValue(DrawBlockGlyphsProperty);
+            set => SetValue(DrawBlockGlyphsProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.CellPixelSizeProperty"/>
+        public PixelSize? CellPixelSize
+        {
+            get => GetValue(CellPixelSizeProperty);
+            set => SetValue(CellPixelSizeProperty, value);
+        }
 
         /// <inheritdoc cref="TerminalView.ShowCaretOnClickProperty"/>
         public bool ShowCaretOnClick

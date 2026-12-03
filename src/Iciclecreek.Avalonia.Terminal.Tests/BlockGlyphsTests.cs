@@ -275,4 +275,59 @@ public class BlockGlyphsTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaTest]
+    public void With_DrawBlockGlyphs_off_block_and_line_cells_are_text()
+    {
+        // Under a console UI a cell cannot be divided, so a shape a fraction of a cell wide fills the
+        // whole of it; the host turns the shapes off and the characters go out as text.
+        var control = new TerminalControl { Process = "", DrawBlockGlyphs = false };
+        var window = TerminalHost.Show(control);
+        window.UpdateLayout();
+        try
+        {
+            var view = control.View();
+            view.Terminal.Write("ab─│▀cd");
+
+            var group = new DrawingGroup();
+            using (var context = group.Open())
+                view.Render(context);
+
+            var runs = (List<TerminalView.CachedTextRun>)view.Terminal.Buffer.Lines[view.Terminal.Buffer.ViewportY]!.Cache!;
+            Assert.That(runs.Any(r => r.IsBlockArt), Is.False);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public void Turning_DrawBlockGlyphs_off_rebuilds_lines_already_drawn()
+    {
+        var control = new TerminalControl { Process = "" };
+        var window = TerminalHost.Show(control);
+        window.UpdateLayout();
+        try
+        {
+            var view = control.View();
+            view.Terminal.Write("ab─cd");
+
+            void Render()
+            {
+                var group = new DrawingGroup();
+                using var context = group.Open();
+                view.Render(context);
+            }
+
+            List<TerminalView.CachedTextRun> Runs()
+                => (List<TerminalView.CachedTextRun>)view.Terminal.Buffer.Lines[view.Terminal.Buffer.ViewportY]!.Cache!;
+
+            Render();
+            Assert.That(Runs().Any(r => r.IsBlockArt), Is.True);
+
+            control.DrawBlockGlyphs = false;
+            window.UpdateLayout();
+            Render();
+            Assert.That(Runs().Any(r => r.IsBlockArt), Is.False);
+        }
+        finally { window.Close(); }
+    }
 }

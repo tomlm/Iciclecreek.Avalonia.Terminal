@@ -1006,8 +1006,18 @@ namespace Iciclecreek.Terminal
                 return;
 
             var scale = RenderScale;
-            var cellWidth = Math.Max(1, (int)Math.Round(_charWidth * scale));
-            var cellHeight = Math.Max(1, (int)Math.Round(_charHeight * scale));
+            int cellWidth, cellHeight;
+            if (CellPixelSize is { Width: > 0, Height: > 0 } known)
+            {
+                // The host says; see CellPixelSizeProperty.
+                cellWidth = known.Width;
+                cellHeight = known.Height;
+            }
+            else
+            {
+                cellWidth = Math.Max(1, (int)Math.Round(_charWidth * scale));
+                cellHeight = Math.Max(1, (int)Math.Round(_charHeight * scale));
+            }
 
             // The scale rides beside the pixel metrics it produced: iTerm2's ReportCellSize
             // speaks points, and the emulator divides by this to answer it. Set unconditionally,

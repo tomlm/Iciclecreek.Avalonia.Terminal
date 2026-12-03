@@ -13,7 +13,7 @@
     <TrimMode>full</TrimMode>
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
     <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
-    <SmokeAvaloniaVersion Condition="'$(SmokeAvaloniaVersion)' == ''">12.0.4</SmokeAvaloniaVersion>
+    <SmokeAvaloniaVersion Condition="'$(SmokeAvaloniaVersion)' == ''">12.1.4</SmokeAvaloniaVersion>
   </PropertyGroup>
 
   <!-- Homebrew's .NET links its own OpenSSL and Brotli, and clang does not search here by itself. -->

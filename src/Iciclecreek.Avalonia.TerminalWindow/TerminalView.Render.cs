@@ -682,7 +682,8 @@ namespace Iciclecreek.Terminal
             if (draws.Count == 0)
                 return true;
 
-            var layer = new Skia.PictureLayer(draws, new Rect(Bounds.Size));
+            var layer = new Skia.PictureLayer(draws, new Rect(Bounds.Size),
+                onUnsupported: () => Dispatcher.UIThread.Post(RequestPaint));
             context.Custom(layer);
             _lastPictureLayer = layer;
             return true;
