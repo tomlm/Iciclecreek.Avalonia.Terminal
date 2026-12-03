@@ -1,0 +1,105 @@
+<!-- The control's default look, as a ControlTheme keyed by its type.
+
+     Where it comes from: TerminalControl applies it to itself when nothing else supplies a theme for it (see
+     TerminalControl.ApplyDefaultTheme), so a host does not have to include anything and the library never edits
+     Application.Styles. A host that wants it in its own resources, or wants to base a theme of its own on it,
+     can include Themes/Generic.axaml, which merges this dictionary; a ControlTheme keyed by the type in the
+     host's resources is found by Avalonia's ordinary lookup and wins over the built-in copy.
+
+     Loaded through its x:Class rather than by URI: finding compiled XAML by address goes through reflection on
+     a generated class nothing references, which a trimmed build removes. -->
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="using:Iciclecreek.Terminal"
+                    x:Class="Iciclecreek.Terminal.TerminalControlTheme"
+                    x:ClassModifier="internal">
+
+    <!-- FontFamily is set here rather than only as a default value, because a default LOSES to an inherited
+         one: FluentTheme puts a proportional font (Inter) on the tree and it flows straight down into the
+         terminal. A terminal in a proportional font is broken, not just ugly - the cell grid comes from one
+         measured advance width. A host setting FontFamily directly still wins over this setter.
+
+         The emoji fonts sit AFTER the monospace ones and never in front of them, for that same reason: the
+         grid is measured from the first font, and these are proportional. They are only consulted for
+         codepoints the monospace fonts do not have.
+
+         They are named because leaving the fallback to chance picks badly for a joined sequence. Without an
+         emoji font in the chain, a cluster the monospace font cannot shape falls to whatever monochrome
+         symbol font happens to carry the COMPONENTS - so the parts get drawn side by side inside one cell,
+         in the terminal's foreground colour, instead of the single glyph they spell. Measured against
+         ucs-detect's 1,445 ZWJ sequences, which is where that is easiest to see. -->
+    <ControlTheme x:Key="{x:Type local:TerminalControl}" TargetType="local:TerminalControl">
+        <Setter Property="Background" Value="Black"/>
+        <Setter Property="Foreground" Value="White"/>
+        <Setter Property="FontFamily" Value="Cascadia Mono,Cascadia Code,Consolas,Menlo,DejaVu Sans Mono,Liberation Mono,Courier New,Segoe UI Emoji,Apple Color Emoji,Noto Color Emoji,monospace"/>
+        <Setter Property="FocusAdorner" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <ControlTemplate>
+                <!-- The scrollbar keeps its own column and never gives it up.
+
+                     Hiding it collapsed the Auto column, the terminal grew into it, and the process was
+                     told the terminal had changed width — mid-frame, for a program that had just switched
+                     to the alternate buffer, which is what hid the bar in the first place.
+
+                     Overlaying it on the terminal would also keep the width fixed, but the bar would then
+                     sit over real cells and eat the mouse events belonging to them. These programs turn
+                     mouse reporting on; the cells under an overlay would stop being clickable.
+
+                     So it stays, always, exactly as Windows Terminal and xterm leave it. It goes inert
+                     rather than absent when there is nothing to scroll. -->
+                <Grid ColumnDefinitions="*,Auto">
+                    <local:TerminalView Name="PART_TerminalView"
+                                       FontFamily="{TemplateBinding FontFamily}"
+                                       FontSize="{TemplateBinding FontSize}"
+                                       FontStyle="{TemplateBinding FontStyle}"
+                                       FontWeight="{TemplateBinding FontWeight}"
+                                       Foreground="{TemplateBinding Foreground}"
+                                       Background="{TemplateBinding Background}"
+                                       SelectionBrush="{TemplateBinding SelectionBrush}"
+                                       Process="{TemplateBinding Process}"
+                                       StartingDirectory="{TemplateBinding StartingDirectory}"
+                                       ProcessArgs="{TemplateBinding ProcessArgs}"
+                                       BufferSize="{TemplateBinding BufferSize}"
+                                       ShowCaretOnClick="{TemplateBinding ShowCaretOnClick}"
+                                       CellPixelSize="{TemplateBinding CellPixelSize}"
+                                       DrawBlockGlyphs="{TemplateBinding DrawBlockGlyphs}"
+                                       ShortcutMode="{TemplateBinding ShortcutMode}"
+                                       ClearSelectionOnTyping="{TemplateBinding ClearSelectionOnTyping}"
+                                       LinkClickModifiers="{TemplateBinding LinkClickModifiers}"
+                                       LinkHighlightRequiresModifier="{TemplateBinding LinkHighlightRequiresModifier}"
+                                       DetectUrls="{TemplateBinding DetectUrls}"
+                                       SuppressCursor="{TemplateBinding SuppressCursor}"
+                                       OutputReceivedOnReadTask="{TemplateBinding OutputReceivedOnReadTask}"
+                                       AutoScrollToBottom="{TemplateBinding AutoScrollToBottom}"
+                                       TextDecorations="{TemplateBinding TextDecorations}"
+                                       CursorColor="{TemplateBinding CursorColor}"
+                                       BoldColor="{TemplateBinding BoldColor}"
+                                       Ligatures="{TemplateBinding Ligatures}"
+                                       FaintOpacity="{TemplateBinding FaintOpacity}"
+                                       ConvertEol="{TemplateBinding ConvertEol}"
+                                       AllowWindowOps="{TemplateBinding AllowWindowOps}"
+                                       CursorStyle="{TemplateBinding CursorStyle}"
+                                       CursorBlink="{TemplateBinding CursorBlink}"
+                                       CursorBlinkRate="{TemplateBinding CursorBlinkRate}"
+                                       VerbatimCommandLine="{TemplateBinding VerbatimCommandLine}"
+                                       UseAsyncIo="{TemplateBinding UseAsyncIo}"
+                                       LaunchBeforeLoaded="{TemplateBinding LaunchBeforeLoaded}"
+                                       EnvironmentVariables="{TemplateBinding EnvironmentVariables}"
+                                       Options="{TemplateBinding Options}"
+                                       GutterWidth="{TemplateBinding GutterWidth}"
+                                       GutterPromptBrush="{TemplateBinding GutterPromptBrush}"
+                                       GutterSuccessBrush="{TemplateBinding GutterSuccessBrush}"
+                                       GutterFailureBrush="{TemplateBinding GutterFailureBrush}"
+                                       SearchHighlightBrush="{TemplateBinding SearchHighlightBrush}"
+                                       SearchCurrentBrush="{TemplateBinding SearchCurrentBrush}"/>
+                    <!-- Scrollbar -->
+                    <ScrollBar Name="PART_ScrollBar"
+                              Grid.Column="1"
+                              Orientation="Vertical"
+                              AllowAutoHide="False"/>
+                </Grid>
+            </ControlTemplate>
+        </Setter>
+    </ControlTheme>
+
+</ResourceDictionary>

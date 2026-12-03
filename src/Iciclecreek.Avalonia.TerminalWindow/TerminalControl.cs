@@ -257,16 +257,17 @@ namespace Iciclecreek.Terminal
             set => SetValue(OptionsProperty, value);
         }
 
-        private static bool _stylesLoaded = false;
+        private static ControlTheme? s_defaultTheme;
 
-        // Keep in step with the x:Key in Themes/Generic.axaml.
-        private const string ThemeMarkerKey = "Iciclecreek.Terminal.DefaultThemeLoaded";
+        /// <summary>
+        /// The library's own theme for this control, from TerminalControlTheme.axaml. One instance,
+        /// shared, as a theme from resources would be.
+        /// </summary>
+        internal static ControlTheme DefaultTheme
+            => s_defaultTheme ??= (ControlTheme)new TerminalControlTheme()[typeof(TerminalControl)]!;
 
         static TerminalControl()
         {
-            // Automatically load the default theme styles
-            LoadDefaultStyles();
-
             // TerminalControl is focusable - it will delegate to inner TerminalView
             FocusableProperty.OverrideDefaultValue<TerminalControl>(true);
 
@@ -276,47 +277,42 @@ namespace Iciclecreek.Terminal
             FontFamilyProperty.OverrideDefaultValue<TerminalControl>(TerminalView.DefaultFontFamily);
         }
 
-        private static void LoadDefaultStyles()
-        {
-            if (_stylesLoaded || Application.Current == null)
-                return;
-
-            // Asks for a resource the theme carries rather than looking for the object that loaded it. A
-            // StyleInclude in a host's compiled XAML is replaced by its contents at build time, so there
-            // is no StyleInclude left in Styles to find, and the theme would be loaded a second time.
-            if (Application.Current.TryGetResource(ThemeMarkerKey, null, out _))
-            {
-                _stylesLoaded = true;
-                return;
-            }
-
-            // Created directly, not through new StyleInclude(uri). That finds the compiled XAML by
-            // reflection on a generated class nothing references, so a trimmed build has removed the class
-            // and this throws from the static constructor, leaving the control unusable for the process.
-            var styles = new TerminalTheme();
-
-            // FIRST, not last. Later styles win in Avalonia, so appending put this library's default
-            // theme above everything the application had already set -- a host that styled
-            // TerminalControl in App.axaml, which is where an application's styles go, was overruled
-            // by the control it was styling. Inserting at the front makes it what it is meant to be:
-            // a default, there when nobody said otherwise and beaten by anybody who did.
-            Application.Current.Styles.Insert(0, styles);
-            _stylesLoaded = true;
-        }
-
         public TerminalControl()
         {
-            // The retry for a static constructor that ran before there was an Application to add
-            // styles to.
-            //
-            // It used to sit in OnApplyTemplate, where it could never run: this control's template
-            // COMES from those styles, so if they are missing there is no template, and a hook that
-            // fires when a template is applied never fires at all. The fallback was unreachable
-            // exactly when it was needed, which is the only time it was needed.
-            //
-            // A constructor runs either way, and runs before styling, which is early enough for the
-            // styles to be found.
-            LoadDefaultStyles();
+        }
+
+        /// <inheritdoc/>
+        protected override void OnAttachedToLogicalTree(global::Avalonia.LogicalTree.LogicalTreeAttachmentEventArgs e)
+        {
+            ApplyDefaultTheme();
+            base.OnAttachedToLogicalTree(e);
+        }
+
+        /// <summary>
+        /// Gives the control <see cref="DefaultTheme"/> when nothing else has supplied a theme for it.
+        /// </summary>
+        /// <remarks>
+        /// <para>The control used to add its theme to <c>Application.Current.Styles</c> the first time the
+        /// type was touched. That edited the application's styles behind its back (issue #219), and depended
+        /// on when the static constructor happened to run: before there was an Application it did nothing,
+        /// and a host that manages its own styles found them changed.</para>
+        ///
+        /// <para>Now nothing global changes. An explicit <see cref="StyledElement.Theme"/>, or a
+        /// <c>ControlTheme</c> keyed by this type in the resources the control can see (which is what
+        /// including Themes/Generic.axaml provides), is left to Avalonia's ordinary lookup. Only when there
+        /// is neither does the control take the library's, as a current value, so a host setting
+        /// <see cref="StyledElement.Theme"/> later still replaces it. Styles that select TerminalControl
+        /// apply on top of whichever theme it ends up with, as they always have.</para>
+        /// </remarks>
+        private void ApplyDefaultTheme()
+        {
+            if (Theme is not null)
+                return;
+
+            if (this.TryFindResource(StyleKey, ActualThemeVariant, out var found) && found is ControlTheme)
+                return;
+
+            SetCurrentValue(ThemeProperty, DefaultTheme);
         }
 
         /// <summary>
