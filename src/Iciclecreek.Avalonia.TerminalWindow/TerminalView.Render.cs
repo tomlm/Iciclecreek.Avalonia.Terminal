@@ -1226,6 +1226,17 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
+        /// How far down the cell the font's underline runs, measured to the middle of the line -- where
+        /// Avalonia's own decoration puts it.
+        /// </summary>
+        private double UnderlineCentre(double cellHeight)
+        {
+            if (GlyphTypefaceFor(FontStyle.Normal, FontWeight.Normal)?.Metrics is { DesignEmHeight: > 0 } metrics)
+                return _baseline + metrics.UnderlinePosition * EffectiveFontSize / metrics.DesignEmHeight;
+            return cellHeight - Math.Max(1.0, cellHeight / 14.0) * 2;
+        }
+
+        /// <summary>
         /// Draws a curly underline, the one style Avalonia's TextDecorations cannot (see
         /// <see cref="DecorationsFor"/>).
         /// </summary>
@@ -1237,27 +1248,31 @@ namespace Iciclecreek.Terminal
         /// <para>The geometry and the pen are built once per cached run and replayed with it. The
         /// geometry is kept relative to the run's origin and translated into place, because the
         /// run's row changes as the screen scrolls while the shape does not.</para>
+        /// <para>Shaped to sit with the decorations around it: as thick as a dotted or dashed line,
+        /// one wave per cell, and centred where the font puts its underline -- as Windows Terminal
+        /// draws it. It used to make two waves a cell along the cell's bottom edge, which read as a
+        /// heavier line, below every other underline on the screen.</para>
         /// </remarks>
-        private static void DrawUnderline(DrawingContext context, CachedTextRun run, Point position,
-                                          double width, double cellHeight)
+        private void DrawUnderline(DrawingContext context, CachedTextRun run, Point position,
+                                   double width, double cellHeight)
         {
             var brush = run.UnderlineBrush;
             if (brush is null || width <= 0 || run.UnderlineStyle != XT.Common.UnderlineStyle.Curly)
                 return;
 
-            var thickness = Math.Max(1.0, cellHeight / 14.0);
+            var thickness = StyledUnderlineThicknessFor(FontStyle.Normal, FontWeight.Normal);
+            var amplitude = thickness;
             var x = position.X;
-            var baseY = position.Y + cellHeight - thickness * 2;
 
-            // Centred ON baseY, amplitude chosen so a lobe plus half the pen's width ends
-            // exactly at the cell's bottom edge. The first version centred the wave lower
-            // and its lobes fell ~1.5 thicknesses out of the row -- chopped flat when the
-            // row below had its own background fill, bleeding into its glyphs when it did
-            // not: the same escape sequence rendered differently depending on the line
-            // under it.
-            var amplitude = thickness * 1.5;
+            // Where the font puts its underline, but never so low that a lobe and half the pen
+            // fall out of the row: chopped flat when the row below had its own background fill,
+            // bleeding into its glyphs when it did not -- the same escape sequence rendered
+            // differently depending on the line under it.
+            var centre = Math.Min(UnderlineCentre(cellHeight), cellHeight - amplitude - thickness / 2.0);
+            var baseY = position.Y + centre;
+
             var cellWidth = run.CellCount > 0 ? width / run.CellCount : width;
-            var period = Math.Max(4.0, cellWidth / 2.0);
+            var period = Math.Max(4.0, cellWidth);
 
             var geometry = run.UnderlineGeometry;
             if (geometry is null)
