@@ -9,8 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Consolonia" Version="11.3.12.4" />
-    <PackageReference Include="Consolonia.ManagedWindows" Version="11.3.12.4" />
+    <PackageReference Include="Consolonia" Version="12.1.4.21" />
+    <PackageReference Include="Consolonia.ManagedWindows" Version="12.1.4.21" />
   </ItemGroup>
 
   <ItemGroup>

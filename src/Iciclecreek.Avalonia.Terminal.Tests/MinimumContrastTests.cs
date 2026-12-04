@@ -198,6 +198,10 @@ public class MinimumContrastTests
     /// The effective foreground of the first underlined run: with no SGR 58, the underline
     /// borrows the foreground AFTER every per-run colour decision, adjustment included.
     /// </summary>
+    /// <remarks>
+    /// The tests write a CURLY underline (4:3), the one style still drawn by hand and so the one
+    /// whose brush the run carries; every other style is a text decoration on the run's text.
+    /// </remarks>
     private static Color EffectiveForeground(TerminalView view)
     {
         var run = RunsForFirstRow(view).First(r => r.UnderlineStyle != XTerm.Common.UnderlineStyle.None);
@@ -212,7 +216,7 @@ public class MinimumContrastTests
         try
         {
             view.Terminal.Options.MinimumContrastRatio = 4.5;
-            view.Terminal.Write($"{Esc}[4;38;2;40;40;40mabc");
+            view.Terminal.Write($"{Esc}[4:3;38;2;40;40;40mabc");
 
             var fg = EffectiveForeground(view);
             var bg = view.Terminal.Colors.Take().Background;
@@ -234,7 +238,7 @@ public class MinimumContrastTests
         var (view, window) = Realised();
         try
         {
-            view.Terminal.Write($"{Esc}[4;38;2;40;40;40mabc");
+            view.Terminal.Write($"{Esc}[4:3;38;2;40;40;40mabc");
 
             Assert.That(EffectiveForeground(view), Is.EqualTo(Color.FromRgb(40, 40, 40)),
                 "ratio 1 means off, and off means exactly the colour the program asked for");
@@ -249,7 +253,7 @@ public class MinimumContrastTests
         try
         {
             view.Terminal.Options.MinimumContrastRatio = 4.5;
-            view.Terminal.Write($"{Esc}[4;38;2;40;40;40m───");
+            view.Terminal.Write($"{Esc}[4:3;38;2;40;40;40m───");
 
             Assert.That(EffectiveForeground(view), Is.EqualTo(Color.FromRgb(40, 40, 40)),
                 "a border's job is to match the panel it joins, not to be read");
@@ -264,7 +268,7 @@ public class MinimumContrastTests
         try
         {
             view.Terminal.Options.MinimumContrastRatio = 4.5;
-            view.Terminal.Write($"{Esc}[4;48;2;10;10;10;38;2;40;40;40mab");
+            view.Terminal.Write($"{Esc}[4:3;48;2;10;10;10;38;2;40;40;40mab");
 
             var runs = RunsForFirstRow(view);
             var run = runs.First(r => r.UnderlineStyle != XTerm.Common.UnderlineStyle.None);
