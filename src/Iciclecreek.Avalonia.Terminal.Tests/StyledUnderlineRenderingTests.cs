@@ -20,6 +20,10 @@ namespace Iciclecreek.Terminal.Tests;
 /// <para>324 tests passed while that pane drew no underlines at all, because nothing asserted on
 /// decorations here. A side-by-side against the Skia renderer is what caught it. These assert the
 /// run list, which is where the decision is observable.</para>
+///
+/// <para>Since then every style but curly has gone back to TextDecorations (see
+/// <c>TerminalView.DecorationsFor</c>), because a console UI can see only those. The drawn
+/// assertions here cover both kinds: a decoration is a stroked line, curly a stroked wave.</para>
 /// </remarks>
 [TestFixture]
 public class StyledUnderlineRenderingTests
@@ -64,22 +68,35 @@ public class StyledUnderlineRenderingTests
         return runs!;
     }
 
+    /// <summary>
+    /// Curly is the one underline drawn by hand; every other style is a text decoration on the run's
+    /// text, which Avalonia draws from the font's metrics.
+    /// </summary>
     [AvaloniaTest]
-    [TestCase("4", XTerm.Common.UnderlineStyle.Single)]
-    [TestCase("4:2", XTerm.Common.UnderlineStyle.Double)]
-    [TestCase("4:3", XTerm.Common.UnderlineStyle.Curly)]
-    [TestCase("4:4", XTerm.Common.UnderlineStyle.Dotted)]
-    [TestCase("4:5", XTerm.Common.UnderlineStyle.Dashed)]
-    public void The_run_carries_the_style_it_will_draw(string sgr, XTerm.Common.UnderlineStyle expected)
+    [TestCase("4", false)]
+    [TestCase("4:2", false)]
+    [TestCase("4:3", true)]
+    [TestCase("4:4", false)]
+    [TestCase("4:5", false)]
+    public void Only_curly_is_drawn_by_hand(string sgr, bool byHand)
     {
         var (view, window) = Realised();
         try
         {
             view.Terminal.Write($"{Esc}[{sgr}mabc");
 
-            var run = RunsForFirstRow(view).First(r => r.UnderlineStyle != XTerm.Common.UnderlineStyle.None);
-            Assert.That(run.UnderlineStyle, Is.EqualTo(expected));
-            Assert.That(run.UnderlineBrush, Is.Not.Null, "an underline needs something to draw with");
+            var run = RunsForFirstRow(view).Single(r => r.Text is not null || r.Glyphs is not null);
+            if (byHand)
+            {
+                Assert.That(run.UnderlineStyle, Is.EqualTo(XTerm.Common.UnderlineStyle.Curly));
+                Assert.That(run.UnderlineBrush, Is.Not.Null, "an underline needs something to draw with");
+            }
+            else
+            {
+                Assert.That(run.UnderlineStyle, Is.EqualTo(XTerm.Common.UnderlineStyle.None));
+                Assert.That(run.Text, Is.Not.Null,
+                    "a decorated run goes through FormattedText, which is what carries the decoration");
+            }
         }
         finally { window.Close(); }
     }
@@ -188,7 +205,7 @@ public class StyledUnderlineRenderingTests
 
             var magenta = Color.FromRgb(255, 0, 255);
             var strokes = AllGeometry(group)
-                .Count(d => d.Brush is ISolidColorBrush fill && fill.Color == magenta);
+                .Count(d => d.Pen?.Brush is ISolidColorBrush stroke && stroke.Color == magenta);
 
             Assert.That(strokes, Is.EqualTo(2), "a Double underline is a pair, not a line");
         }
@@ -259,6 +276,50 @@ public class StyledUnderlineRenderingTests
 
             Assert.That(DrawnIn(second, Color.FromRgb(255, 0, 255)), Is.True,
                 "the replayed frame lost the underline");
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>
+    /// Under a console UI a cell cannot be divided, and the only underline it can see is a text
+    /// decoration: Consolonia turns the line Avalonia draws for one into SGR 4 on the cells. With
+    /// DrawBlockGlyphs off, every style -- curly included -- is that one plain line.
+    /// </summary>
+    /// <remarks>
+    /// The rectangles #83 drew instead were fills to Consolonia, a whole cell high, on the row ABOVE
+    /// the text.
+    /// </remarks>
+    [AvaloniaTest]
+    [TestCase("4")]
+    [TestCase("4:2")]
+    [TestCase("4:3")]
+    [TestCase("4:5")]
+    public void With_DrawBlockGlyphs_off_every_underline_is_one_plain_decoration(string sgr)
+    {
+        var control = new TerminalControl { Process = "", DrawBlockGlyphs = false };
+        var window = TerminalHost.Show(control);
+        window.UpdateLayout();
+        try
+        {
+            var view = control.View();
+            view.Terminal.Write($"{Esc}[{sgr};58:2::255:0:255mlink");
+
+            var group = new DrawingGroup();
+            using (var context = group.Open())
+                view.Render(context);
+
+            var runs = (List<TerminalView.CachedTextRun>)view.Terminal.Buffer.Lines[view.Terminal.Buffer.ViewportY]!.Cache!;
+            Assert.That(runs.All(r => r.UnderlineStyle == XTerm.Common.UnderlineStyle.None), Is.True,
+                "no run asks for a hand-drawn underline");
+
+            var magenta = Color.FromRgb(255, 0, 255);
+            var drawn = AllGeometry(group)
+                .Where(d => (d.Brush is ISolidColorBrush fill && fill.Color == magenta)
+                            || (d.Pen?.Brush is ISolidColorBrush stroke && stroke.Color == magenta))
+                .ToList();
+            Assert.That(drawn, Has.Count.EqualTo(1), "one line, whatever the style");
+            Assert.That(drawn[0].Brush, Is.Null, "a stroked line, not a filled shape");
+            Assert.That(drawn[0].Pen!.DashStyle?.Dashes, Is.Null.Or.Empty, "and a solid one");
         }
         finally { window.Close(); }
     }

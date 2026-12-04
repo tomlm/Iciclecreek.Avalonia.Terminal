@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -1114,17 +1114,120 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
-        /// Draws a run's underline in whatever style it asked for.
+        /// A cell's text decorations, its underline among them unless the underline is curly.
+        /// </summary>
+        /// <returns>The decorations for the run's text, and the brush for a curly underline to be drawn
+        /// by hand (<see cref="DrawUnderline"/>), or null when there is none.</returns>
+        /// <remarks>
+        /// <para>Through Avalonia's TextDecorations, which draw the line where the text's own font puts
+        /// it and as thick as the font says. It is also the only underline a console UI can see:
+        /// Consolonia turns the line Avalonia draws for a decoration into SGR 4 on the cells. The
+        /// rectangles that replaced it in #83 were just fills to Consolonia, a whole cell high, and
+        /// landed on the row ABOVE the text.</para>
+        /// <para>Curly is the exception, because Avalonia has no wavy decoration. Where the host
+        /// cannot divide a cell (<see cref="DrawBlockGlyphs"/> off) every style, curly included, is a
+        /// plain underline: a cell cannot show the difference.</para>
+        /// <para>SGR 58's colour is the decoration's Stroke. Without it the Stroke stays unset and
+        /// Avalonia uses the text's own brush, which has already been through faint, conceal and
+        /// blink.</para>
+        /// </remarks>
+        private (TextDecorationCollection? Decorations, IBrush? CurlyBrush) DecorationsFor(
+            BufferCell cell, IBrush foreground, double x, FontStyle style, FontWeight weight)
+        {
+            var decorations = cell.GetTextDecorations();
+            var underline = cell.Attributes.GetUnderlineStyle();
+            if (underline == XT.Common.UnderlineStyle.None)
+                return (decorations, null);
+
+            // Through the blink phase like the glyph: an SGR 58 colour resolves opaque, and stayed
+            // lit through the off half of the phase under text that had gone dark.
+            IBrush? stroke = cell.GetUnderlineColor(_palette) is { } uc
+                ? cell.ApplyBlinkPhase(new ImmutableSolidColorBrush(uc), _cursorBlinkOn)
+                : null;
+
+            if (!_drawBlockGlyphs)
+                underline = XT.Common.UnderlineStyle.Single;
+            else if (underline == XT.Common.UnderlineStyle.Curly)
+                return (decorations, stroke ?? foreground);
+
+            if (underline == XT.Common.UnderlineStyle.Single && stroke is null && decorations is null)
+                return (global::Avalonia.Media.TextDecorations.Underline, null);
+
+            var combined = decorations is null
+                ? new TextDecorationCollection()
+                : new TextDecorationCollection(decorations);
+
+            switch (underline)
+            {
+                case XT.Common.UnderlineStyle.Double:
+                {
+                    // The pair straddles where a single line sits; a second line below it falls out
+                    // of the cell. Pixel offsets, because the font-recommended unit ignores them.
+                    var thickness = UnderlineThicknessFor(style, weight);
+                    combined.Add(new TextDecoration
+                    {
+                        Location = TextDecorationLocation.Underline, Stroke = stroke,
+                        StrokeOffsetUnit = TextDecorationUnit.Pixel, StrokeOffset = -thickness,
+                    });
+                    combined.Add(new TextDecoration
+                    {
+                        Location = TextDecorationLocation.Underline, Stroke = stroke,
+                        StrokeOffsetUnit = TextDecorationUnit.Pixel, StrokeOffset = thickness,
+                    });
+                    break;
+                }
+
+                case XT.Common.UnderlineStyle.Dotted:
+                case XT.Common.UnderlineStyle.Dashed:
+                {
+                    // Dash lengths are in pen-thickness units. The offset carries the phase-lock to the
+                    // run's absolute x, so a run does not restart the pattern and stamp a mark at every
+                    // attribute boundary.
+                    var thickness = UnderlineThicknessFor(style, weight);
+                    var pattern = underline == XT.Common.UnderlineStyle.Dotted
+                        ? new global::Avalonia.Collections.AvaloniaList<double> { 1.0, 1.0 }
+                        : new global::Avalonia.Collections.AvaloniaList<double> { 3.0, 2.0 };
+                    var period = (pattern[0] + pattern[1]) * thickness;
+                    combined.Add(new TextDecoration
+                    {
+                        Location = TextDecorationLocation.Underline, Stroke = stroke,
+                        StrokeDashArray = pattern, StrokeDashOffset = x % period / thickness,
+                    });
+                    break;
+                }
+
+                default:
+                    combined.Add(new TextDecoration { Location = TextDecorationLocation.Underline, Stroke = stroke });
+                    break;
+            }
+
+            return (combined, null);
+        }
+
+        /// <summary>
+        /// How thick the font draws its underline, in device-independent pixels at the terminal's size.
         /// </summary>
         /// <remarks>
-        /// <para>By hand rather than through Avalonia's TextDecorations, which have no curly form
-        /// and no way to give the line SGR 58's colour of its own.</para>
+        /// The figure Avalonia's own decoration uses, so dash patterns and a double underline's gap are
+        /// measured in the same units as the line they are part of.
+        /// </remarks>
+        private double UnderlineThicknessFor(FontStyle style, FontWeight weight)
+        {
+            if (GlyphTypefaceFor(style, weight)?.Metrics is { DesignEmHeight: > 0, UnderlineThickness: > 0 } metrics)
+                return metrics.UnderlineThickness * EffectiveFontSize / metrics.DesignEmHeight;
+            return Math.Max(1.0, _charHeight / 14.0);
+        }
+
+        /// <summary>
+        /// Draws a curly underline, the one style Avalonia's TextDecorations cannot (see
+        /// <see cref="DecorationsFor"/>).
+        /// </summary>
+        /// <remarks>
         /// <para>Width and height arrive ALREADY SNAPPED, from the same rect every other draw in
         /// this file paints with -- so an underline's edges land exactly where its neighbours' do.
         /// Re-deriving the width from a raw cell width here put an antialiased seam at every
         /// attribute change inside an underlined span.</para>
-        /// <para>The curly geometry and the pens are built once per cached run and replayed with
-        /// it; only the rectangles are re-issued per frame, and those allocate nothing. The
+        /// <para>The geometry and the pen are built once per cached run and replayed with it. The
         /// geometry is kept relative to the run's origin and translated into place, because the
         /// run's row changes as the screen scrolls while the shape does not.</para>
         /// </remarks>
@@ -1132,114 +1235,71 @@ namespace Iciclecreek.Terminal
                                           double width, double cellHeight)
         {
             var brush = run.UnderlineBrush;
-            if (brush is null || width <= 0)
+            if (brush is null || width <= 0 || run.UnderlineStyle != XT.Common.UnderlineStyle.Curly)
                 return;
 
             var thickness = Math.Max(1.0, cellHeight / 14.0);
             var x = position.X;
             var baseY = position.Y + cellHeight - thickness * 2;
 
-            switch (run.UnderlineStyle)
+            // Centred ON baseY, amplitude chosen so a lobe plus half the pen's width ends
+            // exactly at the cell's bottom edge. The first version centred the wave lower
+            // and its lobes fell ~1.5 thicknesses out of the row -- chopped flat when the
+            // row below had its own background fill, bleeding into its glyphs when it did
+            // not: the same escape sequence rendered differently depending on the line
+            // under it.
+            var amplitude = thickness * 1.5;
+            var cellWidth = run.CellCount > 0 ? width / run.CellCount : width;
+            var period = Math.Max(4.0, cellWidth / 2.0);
+
+            var geometry = run.UnderlineGeometry;
+            if (geometry is null)
             {
-                case XT.Common.UnderlineStyle.Double:
-                    // The pair straddles where a single line would sit; a second line below would
-                    // fall out of the cell.
-                    context.FillRectangle(brush, new Rect(x, baseY - thickness, width, thickness));
-                    context.FillRectangle(brush, new Rect(x, baseY + thickness, width, thickness));
-                    break;
+                // One quadratic bezier per half-period lobe instead of eight line segments
+                // per period: smoother, and a quarter of the verbs. The sine's phase keeps
+                // ABSOLUTE x in its argument so two adjacent runs continue one wave
+                // instead of each restarting their own.
+                double Wave(double dx) => amplitude * Math.Sin((x + dx) / period * Math.PI * 2.0);
 
-                case XT.Common.UnderlineStyle.Curly:
+                var half = period / 2.0;
+                var g = new StreamGeometry();
+                using (var ctx = g.Open())
                 {
-                    // Centred ON baseY, amplitude chosen so a lobe plus half the pen's width ends
-                    // exactly at the cell's bottom edge. The first version centred the wave lower
-                    // and its lobes fell ~1.5 thicknesses out of the row -- chopped flat when the
-                    // row below had its own background fill, bleeding into its glyphs when it did
-                    // not: the same escape sequence rendered differently depending on the line
-                    // under it.
-                    var amplitude = thickness * 1.5;
-                    var cellWidth = run.CellCount > 0 ? width / run.CellCount : width;
-                    var period = Math.Max(4.0, cellWidth / 2.0);
+                    ctx.BeginFigure(new Point(0, Wave(0)), false);
 
-                    var geometry = run.UnderlineGeometry;
-                    if (geometry is null)
+                    // First boundary of a whole lobe at or after the run's left edge.
+                    var firstEdge = (Math.Floor(x / half) + 1) * half - x;
+                    if (firstEdge > 0 && firstEdge < width)
+                        ctx.QuadraticBezierTo(
+                            new Point(firstEdge / 2.0, Wave(0) + (Wave(firstEdge) - Wave(0)) / 2.0
+                                      + LobeSign(x, half) * amplitude / 2.0),
+                            new Point(firstEdge, Wave(firstEdge)));
+
+                    var dx = Math.Max(0.0, firstEdge);
+                    while (dx + half <= width)
                     {
-                        // One quadratic bezier per half-period lobe instead of eight line segments
-                        // per period: smoother, and a quarter of the verbs. The sine's phase keeps
-                        // ABSOLUTE x in its argument so two adjacent runs continue one wave
-                        // instead of each restarting their own.
-                        double Wave(double dx) => amplitude * Math.Sin((x + dx) / period * Math.PI * 2.0);
-
-                        var half = period / 2.0;
-                        var g = new StreamGeometry();
-                        using (var ctx = g.Open())
-                        {
-                            ctx.BeginFigure(new Point(0, Wave(0)), false);
-
-                            // First boundary of a whole lobe at or after the run's left edge.
-                            var firstEdge = (Math.Floor(x / half) + 1) * half - x;
-                            if (firstEdge > 0 && firstEdge < width)
-                                ctx.QuadraticBezierTo(
-                                    new Point(firstEdge / 2.0, Wave(0) + (Wave(firstEdge) - Wave(0)) / 2.0
-                                              + LobeSign(x, half) * amplitude / 2.0),
-                                    new Point(firstEdge, Wave(firstEdge)));
-
-                            var dx = Math.Max(0.0, firstEdge);
-                            while (dx + half <= width)
-                            {
-                                // A full lobe: endpoints on the axis, control at twice the peak.
-                                ctx.QuadraticBezierTo(
-                                    new Point(dx + half / 2.0, LobeSign(x + dx, half) * amplitude * 2.0),
-                                    new Point(dx + half, 0));
-                                dx += half;
-                            }
-
-                            if (dx < width)
-                                ctx.QuadraticBezierTo(
-                                    new Point(dx + (width - dx) / 2.0,
-                                              LobeSign(x + dx, half) * amplitude / 2.0 + Wave(width) / 2.0),
-                                    new Point(width, Wave(width)));
-
-                            ctx.EndFigure(false);
-                        }
-                        geometry = g;
-                        run.UnderlineGeometry = geometry;
+                        // A full lobe: endpoints on the axis, control at twice the peak.
+                        ctx.QuadraticBezierTo(
+                            new Point(dx + half / 2.0, LobeSign(x + dx, half) * amplitude * 2.0),
+                            new Point(dx + half, 0));
+                        dx += half;
                     }
 
-                    var pen = run.UnderlinePen ??= new ImmutablePen(brush.ToImmutable(), thickness);
-                    using (context.PushTransform(Matrix.CreateTranslation(x, baseY)))
-                        context.DrawGeometry(null, pen, geometry);
-                    break;
+                    if (dx < width)
+                        ctx.QuadraticBezierTo(
+                            new Point(dx + (width - dx) / 2.0,
+                                      LobeSign(x + dx, half) * amplitude / 2.0 + Wave(width) / 2.0),
+                            new Point(width, Wave(width)));
+
+                    ctx.EndFigure(false);
                 }
-
-                case XT.Common.UnderlineStyle.Dotted:
-                case XT.Common.UnderlineStyle.Dashed:
-                {
-                    // What Pen.DashStyle is for: one line and the renderer draws the marks, in
-                    // place of a FillRectangle per dot. Dash lengths are in pen-thickness units;
-                    // the offset carries the phase-lock, so a run does not restart the pattern
-                    // and stamp a mark at every attribute boundary.
-                    if (run.UnderlinePen is not { } dashPen)
-                    {
-                        var pattern = run.UnderlineStyle == XT.Common.UnderlineStyle.Dotted
-                            ? new[] { 1.0, 1.0 }
-                            : new[] { 3.0, 2.0 };
-                        var periodPx = (pattern[0] + pattern[1]) * thickness;
-                        var offset = (x % periodPx) / thickness;
-                        dashPen = new ImmutablePen(
-                            brush.ToImmutable(), thickness,
-                            new ImmutableDashStyle(pattern, offset));
-                        run.UnderlinePen = dashPen;
-                    }
-
-                    var midY = baseY + thickness / 2.0;
-                    context.DrawLine(dashPen, new Point(x, midY), new Point(x + width, midY));
-                    break;
-                }
-
-                default:
-                    context.FillRectangle(brush, new Rect(x, baseY, width, thickness));
-                    break;
+                geometry = g;
+                run.UnderlineGeometry = geometry;
             }
+
+            var pen = run.UnderlinePen ??= new ImmutablePen(brush.ToImmutable(), thickness);
+            using (context.PushTransform(Matrix.CreateTranslation(x, baseY)))
+                context.DrawGeometry(null, pen, geometry);
         }
 
         /// <summary>Which way the sine lobe starting at this absolute position points.</summary>
@@ -2177,7 +2237,9 @@ namespace Iciclecreek.Terminal
                         var typeface = new Typeface(FontFamily, cell.GetFontStyle(), cell.GetFontWeight());
                         var formattedText = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, EffectiveFontSize, foreground);
                         ApplyLigatureSetting(formattedText);
-                        var td = cell.GetTextDecorations();
+                        // The same decorations as the run path, so a doubled line underlines the same way.
+                        var (td, curlyBrush) = DecorationsFor(cell, foreground, runStartX * _charWidth,
+                                                              cell.GetFontStyle(), cell.GetFontWeight());
                         if (td != null)
                             formattedText.SetTextDecorations(td);
 
@@ -2188,25 +2250,16 @@ namespace Iciclecreek.Terminal
                             context.FillRectangle(background, rect);
                         context.DrawText(formattedText, position);
 
-                        // Underlines are drawn by hand everywhere a cell is painted, and this loop
-                        // is one of those places: leaving it out silently un-underlined every
-                        // DECDWL/DECDHL line, plain SGR 4 included. Untransformed geometry on
-                        // purpose -- the matrix pushed above doubles it along with the glyphs. The
-                        // run is per-frame because double-width lines are never cached, so the
-                        // geometry cache dies with it; these lines are rare enough not to matter.
-                        var dwUnderline = cell.Attributes.GetUnderlineStyle();
-                        if (dwUnderline != XT.Common.UnderlineStyle.None)
+                        // Curly is the one underline drawn by hand, and this loop paints cells too:
+                        // leaving it out here un-underlined every DECDWL/DECDHL line. Untransformed
+                        // geometry on purpose -- the matrix pushed above doubles it along with the
+                        // glyphs. The run is per-frame because double-width lines are never cached,
+                        // so the geometry cache dies with it; these lines are rare enough not to matter.
+                        if (curlyBrush is not null)
                         {
-                            var dwBrush = cell.GetUnderlineColor(_palette) is { } uc
-                                ? new ImmutableSolidColorBrush(uc)
-                                : foreground;
-
-                            // Through the blink phase, as on the run path: an SGR 58 colour
-                            // resolved opaque here and kept a doubled row's underline lit through
-                            // the off half of the phase.
-                            dwBrush = cell.ApplyBlinkPhase(dwBrush, this._cursorBlinkOn);
                             var dwRun = new CachedTextRun(null, runStartX, cellCount, null,
-                                                          UnderlineStyle: dwUnderline, UnderlineBrush: dwBrush);
+                                                          UnderlineStyle: XT.Common.UnderlineStyle.Curly,
+                                                          UnderlineBrush: curlyBrush);
                             DrawUnderline(context, dwRun, position, Math.Max(0, endX - startX), rowHeight);
                         }
                     }

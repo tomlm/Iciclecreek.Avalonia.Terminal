@@ -3,10 +3,14 @@
 			 xmlns:console="https://github.com/jinek/consolonia"
 			 xmlns:wm="using:Consolonia.ManagedWindows"
 			 xmlns:demo="clr-namespace:Demo.Views;assembly=Demo"
+			 xmlns:term="using:Iciclecreek.Terminal"
 			 x:Class="Demo.Console.App"
 			 RequestedThemeVariant="Default">
 	<Application.Styles>
 		<console:ModernTheme />
+		<Style Selector="term|TerminalControl">
+			<Setter Property="DrawBlockGlyphs" Value="False"/>
+		</Style>
 		<Style Selector="demo|ManagedTerminalWindow">
 			<Setter Property="Foreground" Value="White"/>
 			<Setter Property="Background" Value="Black"/>

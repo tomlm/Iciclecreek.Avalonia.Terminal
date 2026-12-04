@@ -265,13 +265,11 @@ public class RendererViewportTests
         Assert.That(Occurrences(source, "ApplyBlinkPhase(foreground"), Is.EqualTo(3),
             "every path that shapes a cell's text must apply the blink phase; add the call, then update this count");
 
-        // And the two places an SGR 58 underline resolves its OWN colour, which does not pass
-        // through the foreground and so needs the phase applied separately -- the sized-block pass
-        // draws no underline, which is why there are two of these and three above.
-        Assert.That(Occurrences(source, "ApplyBlinkPhase(underlineBrush"), Is.EqualTo(1),
-            "the run path's independently coloured underline must blink with its text");
-        Assert.That(Occurrences(source, "ApplyBlinkPhase(dwBrush"), Is.EqualTo(1),
-            "and so must a doubled row's");
+        // And the one place an SGR 58 underline resolves its OWN colour, which does not pass
+        // through the foreground and so needs the phase applied separately. DecorationsFor serves
+        // the run path and doubled rows alike; the sized-block pass draws no underline.
+        Assert.That(Occurrences(source, "ApplyBlinkPhase(new ImmutableSolidColorBrush(uc)"), Is.EqualTo(1),
+            "an independently coloured underline must blink with its text");
     }
 
     private static int Occurrences(string haystack, string needle)
@@ -393,7 +391,9 @@ public class RendererViewportTests
     // -------------------------------------------- blink reaches the underline
 
     [AvaloniaTest]
-    public void A_coloured_underline_blinks_with_its_text()
+    [TestCase("4")]     // a text decoration
+    [TestCase("4:3")]   // curly, the one drawn by hand
+    public void A_coloured_underline_blinks_with_its_text(string sgr)
     {
         // SGR 58 resolves the underline's own colour, independent of the foreground -- which means
         // the blink phase has to be applied to it separately. An underline WITHOUT a colour borrows
@@ -404,10 +404,9 @@ public class RendererViewportTests
         try
         {
             SetField(view, "_cursorBlinkOn", false);
-            view.Terminal.Write($"{Esc}[5;4;58:2::255:0:0merror");
+            view.Terminal.Write($"{Esc}[5;{sgr};58:2::255:0:0merror");
 
-            var off = FirstUnderlinedRun(view);
-            Assert.That(((ISolidColorBrush)off.UnderlineBrush!).Color.A, Is.EqualTo(0),
+            Assert.That(DrawsIn(view, Color.FromRgb(255, 0, 0)), Is.False,
                 "the dark half of the phase hides the underline with the glyph");
 
             // The lit half draws it exactly as SGR 58 asked. The cache is dropped by hand because
@@ -416,9 +415,7 @@ public class RendererViewportTests
             line!.Cache = null;
             SetField(view, "_cursorBlinkOn", true);
 
-            var on = FirstUnderlinedRun(view);
-            Assert.That(((ISolidColorBrush)on.UnderlineBrush!).Color,
-                Is.EqualTo(Color.FromRgb(255, 0, 0)),
+            Assert.That(DrawsIn(view, Color.FromRgb(255, 0, 0)), Is.True,
                 "and the lit half draws the colour the program named");
         }
         finally { window.Close(); }
@@ -465,17 +462,21 @@ public class RendererViewportTests
         return ((ISolidColorBrush)fill!.Brush!).Color;
     }
 
-    /// <summary>Render a frame and hand back the first underlined run the first row decided on.</summary>
-    private static TerminalView.CachedTextRun FirstUnderlinedRun(TerminalView view)
+    /// <summary>
+    /// Whether a fresh frame draws any shape in <paramref name="colour"/>, at any depth: a text
+    /// decoration is a stroked line, and a curly underline is drawn inside a translation group.
+    /// </summary>
+    private static bool DrawsIn(TerminalView view, Color colour)
     {
         var group = new DrawingGroup();
         using (var context = group.Open())
             view.Render(context);
 
-        var line = view.Terminal.Buffer.Lines[view.Terminal.Buffer.ViewportY];
-        var runs = line!.Cache as List<TerminalView.CachedTextRun>;
-        Assert.That(runs, Is.Not.Null, "the row produced no cached runs");
-        return runs!.First(r => r.UnderlineStyle != XTerm.Common.UnderlineStyle.None);
+        static IEnumerable<GeometryDrawing> All(DrawingGroup g)
+            => g.Children.OfType<GeometryDrawing>().Concat(g.Children.OfType<DrawingGroup>().SelectMany(All));
+
+        return All(group).Any(d => (d.Brush is ISolidColorBrush fill && fill.Color == colour)
+                                   || (d.Pen?.Brush is ISolidColorBrush stroke && stroke.Color == colour));
     }
 
     private static Color Rgb(int v)

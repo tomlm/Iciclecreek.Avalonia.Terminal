@@ -831,6 +831,9 @@ namespace Iciclecreek.Terminal
         /// Consolonia a cell is the smallest thing that can be filled, so a line a fraction of a cell
         /// wide becomes a solid block; as text, the outer terminal draws the character from its own
         /// font. Live: a change drops the cached runs built the other way.
+        ///
+        /// Off, every underline is also a plain one: double, curly, dotted and dashed cannot be told apart
+        /// in a cell. (On, curly is the one underline drawn by hand.)
         /// </remarks>
         public static readonly StyledProperty<bool> DrawBlockGlyphsProperty =
             AvaloniaProperty.Register<TerminalView, bool>(
@@ -4570,26 +4573,14 @@ namespace Iciclecreek.Terminal
 
                 var style = cell.GetFontStyle();
                 var weight = cell.GetFontWeight();
-                var td = cell.GetTextDecorations();
 
-                // Underlines are drawn by hand below rather than through TextDecorations, because
-                // Avalonia has no curly decoration and SGR 58 gives the underline a colour of its own.
-                // Decided BEFORE shaping, because whether a blank run needs shaping at all depends on it.
-                var underlineStyle = cell.Attributes.GetUnderlineStyle();
-                IBrush? underlineBrush = null;
-                if (underlineStyle != XT.Common.UnderlineStyle.None)
-                {
-                    underlineBrush = cell.GetUnderlineColor(_palette) is { } uc
-                        ? new ImmutableSolidColorBrush(uc)
-                        : foreground;
-
-                    // Through the blink phase like the glyph. An underline WITHOUT SGR 58 borrows
-                    // the foreground and inherits its transparency for free; one WITH its own
-                    // colour resolved opaque here and stayed lit through the off half -- blinking
-                    // text under a steady underline, on the classic path only, while the Skia
-                    // renderer suppressed both together.
-                    underlineBrush = cell.ApplyBlinkPhase(underlineBrush, this._cursorBlinkOn);
-                }
+                // Every underline but curly is a text decoration, which Avalonia draws from the font's
+                // own metrics -- see DecorationsFor. Decided BEFORE shaping, because whether a blank run
+                // needs shaping at all depends on it.
+                var (td, underlineBrush) = DecorationsFor(cell, foreground, runStartX * _charWidth, style, weight);
+                var underlineStyle = underlineBrush is null
+                    ? XT.Common.UnderlineStyle.None
+                    : XT.Common.UnderlineStyle.Curly;
 
                 // A run of blanks with no decoration has nothing to draw. Most of a terminal is exactly
                 // that -- the grid is blank to the right of every line -- and each of those runs was
@@ -4603,7 +4594,7 @@ namespace Iciclecreek.Terminal
                 // frame it was built and drawn on all the rest.
                 //
                 // The DECORATION check is what makes it safe: an underline or a strikethrough on blanks
-                // is visible, and an underline is drawn by hand rather than by DrawText. A fill is safe
+                // is visible, and a curly underline is drawn by hand rather than by DrawText. A fill is safe
                 // too -- it is a run of its own business, drawn whether or not there is text, which is
                 // why swapped runs and coloured backgrounds are unaffected.
                 // The fast path first: shape once here rather than on every frame that replays

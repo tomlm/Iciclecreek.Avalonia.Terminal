@@ -29,9 +29,9 @@ namespace Iciclecreek.Avalonia.Terminal
         /// Strikethrough and overline, which Avalonia draws well enough.
         /// </summary>
         /// <remarks>
-        /// Underline is deliberately not here. Avalonia has no curly decoration, and SGR 58 gives the
-        /// underline a colour independent of the text — neither is expressible this way, so it is
-        /// drawn by hand in <c>TerminalView.DrawUnderline</c>.
+        /// Underline is not here. Its colour comes from the palette (SGR 58), its dotted, dashed and
+        /// double forms are measured in the font's underline thickness, and curly is drawn by hand, so
+        /// <c>TerminalView.DecorationsFor</c> adds it.
         /// </remarks>
         public static TextDecorationCollection? GetTextDecorations(this BufferCell cell)
         {
