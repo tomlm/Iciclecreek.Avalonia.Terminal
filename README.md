@@ -5,9 +5,9 @@
 
 A cross-platform XTerm terminal emulator control for [Avalonia UI](https://avaloniaui.net/) applications.
 
-![Build Status](https://github.com/tomlm/Iciclecreek.Avalonia.TerminalWindow/actions/workflows/BuildAndRunTests.yml/badge.svg)
-![NuGet](https://img.shields.io/nuget/v/Iciclecreek.Avalonia.Terminal)
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
+[![Build Status](https://github.com/tomlm/Iciclecreek.Avalonia.Terminal/actions/workflows/BuildAndRunTests.yml/badge.svg)](https://github.com/tomlm/Iciclecreek.Avalonia.Terminal/actions/workflows/BuildAndRunTests.yml)
+[![NuGet](https://img.shields.io/nuget/v/Iciclecreek.Avalonia.Terminal)](https://www.nuget.org/packages/Iciclecreek.Avalonia.Terminal)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 
 ## Introduction
@@ -343,7 +343,7 @@ told so and fall back to sending the pixels directly.
 
 ## Links
 
-- **GitHub Repository:** [https://github.com/tomlm/Iciclecreek.Avalonia.TerminalWindow](https://github.com/tomlm/Iciclecreek.Avalonia.TerminalWindow)
+- **GitHub Repository:** [https://github.com/tomlm/Iciclecreek.Avalonia.Terminal](https://github.com/tomlm/Iciclecreek.Avalonia.Terminal)
 - **NuGet Package:** [https://www.nuget.org/packages/Iciclecreek.Avalonia.Terminal](https://www.nuget.org/packages/Iciclecreek.Avalonia.Terminal)
 - **XTerm.NET:** [https://github.com/tomlm/XTerm.NET](https://github.com/tomlm/XTerm.NET)
 - **Porta.Pty:** [https://github.com/tomlm/Porta.Pty](https://github.com/tomlm/Porta.Pty)
