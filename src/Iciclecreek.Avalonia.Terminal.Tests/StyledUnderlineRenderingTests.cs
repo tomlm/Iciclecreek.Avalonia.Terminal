@@ -213,6 +213,38 @@ public class StyledUnderlineRenderingTests
     }
 
     /// <summary>
+    /// A patterned underline is never thinner than a pixel. Drawn at the font's own underline
+    /// thickness -- under a pixel for Cascadia Mono at 14 -- a double underline's lines and gap, and a
+    /// dotted or dashed line's marks and spaces, antialiased into one grey line.
+    /// </summary>
+    [AvaloniaTest]
+    [TestCase("4:2")]
+    [TestCase("4:4")]
+    [TestCase("4:5")]
+    public void Patterned_underlines_are_at_least_a_pixel_thick(string sgr)
+    {
+        var (view, window) = Realised();
+        try
+        {
+            view.Terminal.Write($"{Esc}[{sgr};58:2::255:0:255mpattern");
+
+            var group = new DrawingGroup();
+            using (var context = group.Open())
+                view.Render(context);
+
+            var magenta = Color.FromRgb(255, 0, 255);
+            var pens = AllGeometry(group)
+                .Where(d => d.Pen?.Brush is ISolidColorBrush stroke && stroke.Color == magenta)
+                .Select(d => d.Pen!)
+                .ToList();
+            Assert.That(pens, Is.Not.Empty);
+            Assert.That(pens.All(p => p.Thickness >= 1.0), Is.True,
+                "thickness " + string.Join(", ", pens.Select(p => p.Thickness)));
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>
     /// Double-width and double-height lines draw their underlines too. This is the path the review
     /// caught losing them entirely: taking underline out of TextDecorations removed it from every
     /// caller, and only the normal-line renderer gained the by-hand replacement — so plain SGR 4 on

@@ -1163,15 +1163,17 @@ namespace Iciclecreek.Terminal
                 {
                     // The pair straddles where a single line sits; a second line below it falls out
                     // of the cell. Pixel offsets, because the font-recommended unit ignores them.
-                    var thickness = UnderlineThicknessFor(style, weight);
+                    var thickness = StyledUnderlineThicknessFor(style, weight);
                     combined.Add(new TextDecoration
                     {
                         Location = TextDecorationLocation.Underline, Stroke = stroke,
+                        StrokeThicknessUnit = TextDecorationUnit.Pixel, StrokeThickness = thickness,
                         StrokeOffsetUnit = TextDecorationUnit.Pixel, StrokeOffset = -thickness,
                     });
                     combined.Add(new TextDecoration
                     {
                         Location = TextDecorationLocation.Underline, Stroke = stroke,
+                        StrokeThicknessUnit = TextDecorationUnit.Pixel, StrokeThickness = thickness,
                         StrokeOffsetUnit = TextDecorationUnit.Pixel, StrokeOffset = thickness,
                     });
                     break;
@@ -1183,7 +1185,7 @@ namespace Iciclecreek.Terminal
                     // Dash lengths are in pen-thickness units. The offset carries the phase-lock to the
                     // run's absolute x, so a run does not restart the pattern and stamp a mark at every
                     // attribute boundary.
-                    var thickness = UnderlineThicknessFor(style, weight);
+                    var thickness = StyledUnderlineThicknessFor(style, weight);
                     var pattern = underline == XT.Common.UnderlineStyle.Dotted
                         ? new global::Avalonia.Collections.AvaloniaList<double> { 1.0, 1.0 }
                         : new global::Avalonia.Collections.AvaloniaList<double> { 3.0, 2.0 };
@@ -1191,6 +1193,7 @@ namespace Iciclecreek.Terminal
                     combined.Add(new TextDecoration
                     {
                         Location = TextDecorationLocation.Underline, Stroke = stroke,
+                        StrokeThicknessUnit = TextDecorationUnit.Pixel, StrokeThickness = thickness,
                         StrokeDashArray = pattern, StrokeDashOffset = x % period / thickness,
                     });
                     break;
@@ -1205,16 +1208,20 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
-        /// How thick the font draws its underline, in device-independent pixels at the terminal's size.
+        /// How thick a double, dotted or dashed underline is drawn, in device-independent pixels: the
+        /// font's own underline thickness, but never under one pixel.
         /// </summary>
         /// <remarks>
-        /// The figure Avalonia's own decoration uses, so dash patterns and a double underline's gap are
-        /// measured in the same units as the line they are part of.
+        /// The floor is the point. A font's underline is often thinner than a pixel at terminal sizes
+        /// (Cascadia Mono's is, at 14), which a single line survives -- it is drawn a little lighter --
+        /// but a pattern does not: a double underline's two lines and the gap between them, or a
+        /// dotted line's dots and spaces, all under a pixel, antialias into one grey line. The
+        /// hand-drawn lines these replaced had the same floor.
         /// </remarks>
-        private double UnderlineThicknessFor(FontStyle style, FontWeight weight)
+        private double StyledUnderlineThicknessFor(FontStyle style, FontWeight weight)
         {
             if (GlyphTypefaceFor(style, weight)?.Metrics is { DesignEmHeight: > 0, UnderlineThickness: > 0 } metrics)
-                return metrics.UnderlineThickness * EffectiveFontSize / metrics.DesignEmHeight;
+                return Math.Max(1.0, metrics.UnderlineThickness * EffectiveFontSize / metrics.DesignEmHeight);
             return Math.Max(1.0, _charHeight / 14.0);
         }
 
