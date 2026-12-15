@@ -30,17 +30,28 @@ namespace Iciclecreek.Terminal
     /// the UI thread is safe for the same reason Avalonia's own render thread may shape while the
     /// UI thread measures: HarfBuzz objects are immutable once created, and each ShapeText call
     /// builds its own buffer.</para>
+    /// <para>PER FEATURE SET, too: a host's <see cref="TerminalView.FontFeatures"/> decide what the
+    /// shaper substitutes. A stylistic set or <c>dlig</c> changes characters the default features leave
+    /// alone, so an answer probed without it would keep those runs on the fast path forever. The
+    /// probe shapes with exactly the features the run will be drawn with, and the answer is cached
+    /// under the face AND those features.</para>
     /// </remarks>
     internal static class LigatureProbe
     {
         private const int First = ' ';
         private const int Last = '~';
 
-        private static readonly ConcurrentDictionary<GlyphTypeface, bool[]?> _alphabets = new();
-        private static readonly ConcurrentDictionary<GlyphTypeface, List<Action<bool[]?>>> _waiters = new();
+        /// <summary>A face and the features it is shaped with; "" for the shaper's defaults.</summary>
+        private readonly record struct ProbeKey(GlyphTypeface Face, string Features);
 
-        /// <summary>Test seam: replaces the real shaping probe, which tests cannot hold still.</summary>
-        internal static Func<GlyphTypeface, bool[]?>? ProbeOverride;
+        private static readonly ConcurrentDictionary<ProbeKey, bool[]?> _alphabets = new();
+        private static readonly ConcurrentDictionary<ProbeKey, List<Action<bool[]?>>> _waiters = new();
+
+        /// <summary>
+        /// Test seam: replaces the real shaping probe, which tests cannot hold still. Handed the
+        /// features the probe would shape with -- null for the shaper's defaults.
+        /// </summary>
+        internal static Func<GlyphTypeface, IReadOnlyList<FontFeature>?, bool[]?>? ProbeOverride;
 
         /// <summary>
         /// Test seam: forgets every cached answer. The headless font manager can hand different
@@ -64,6 +75,13 @@ namespace Iciclecreek.Terminal
         /// the real answer lands, but only if that answer is one the caller would act on.
         /// </returns>
         public static bool TryGetAlphabet(Typeface typeface, Action<bool[]?> whenKnown, out bool[]? alphabet)
+            => TryGetAlphabet(typeface, null, whenKnown, out alphabet);
+
+        /// <inheritdoc cref="TryGetAlphabet(Typeface, Action{bool[]}, out bool[])"/>
+        /// <param name="features">The features runs will be shaped with, or null for the shaper's
+        /// defaults. Each distinct set is probed, and its answer cached, separately.</param>
+        public static bool TryGetAlphabet(Typeface typeface, ProbeFeatures? features, Action<bool[]?> whenKnown,
+                                          out bool[]? alphabet)
         {
             GlyphTypeface glyphTypeface;
             try
@@ -78,7 +96,8 @@ namespace Iciclecreek.Terminal
                 return true;
             }
 
-            if (_alphabets.TryGetValue(glyphTypeface, out alphabet))
+            var key = new ProbeKey(glyphTypeface, features?.Key ?? "");
+            if (_alphabets.TryGetValue(key, out alphabet))
                 return true;
 
             // EVERY waiter is remembered, not just the one whose ask started the probe: two views
@@ -86,13 +105,13 @@ namespace Iciclecreek.Terminal
             // answer or the loser keeps displaying unligated text until its lines happen to
             // change. Deduplicated by delegate equality, because a view asks once per run it
             // builds and its callback is a stable instance -- see the caller.
-            var waiters = _waiters.GetOrAdd(glyphTypeface, _ => new List<Action<bool[]?>>());
+            var waiters = _waiters.GetOrAdd(key, _ => new List<Action<bool[]?>>());
             var startProbe = false;
             lock (waiters)
             {
                 // Re-checked under the lock: the probe can complete between the read above and
                 // here, and a callback registered after completion would never fire.
-                if (_alphabets.TryGetValue(glyphTypeface, out alphabet))
+                if (_alphabets.TryGetValue(key, out alphabet))
                     return true;
 
                 startProbe = waiters.Count == 0;
@@ -103,17 +122,18 @@ namespace Iciclecreek.Terminal
             if (startProbe)
             {
                 var face = glyphTypeface;
+                var list = features?.Features;
                 Task.Run(() =>
                 {
-                    var result = ProbeOverride?.Invoke(face) ?? Probe(face);
+                    var result = ProbeOverride is { } probe ? probe(face, list) : Probe(face, list);
 
                     Action<bool[]?>[] toCall;
                     lock (waiters)
                     {
                         // The answer is published INSIDE the lock, so a late registrant either
                         // sees it in its own locked re-check or made it into this snapshot.
-                        _alphabets[face] = result;
-                        _waiters.TryRemove(face, out _);
+                        _alphabets[key] = result;
+                        _waiters.TryRemove(key, out _);
                         toCall = waiters.ToArray();
                         waiters.Clear();
                     }
@@ -131,12 +151,26 @@ namespace Iciclecreek.Terminal
             return false;
         }
 
-        private static bool[]? Probe(GlyphTypeface face)
+        /// <summary>
+        /// The probe itself, on the calling thread. Internal so tests can run it synchronously
+        /// rather than wait on the background task.
+        /// </summary>
+        internal static bool[]? Probe(GlyphTypeface face, IReadOnlyList<FontFeature>? features)
         {
             try
             {
-                    var options = new TextShaperOptions(face, 16);
+                    var options = new TextShaperOptions(face, 16, fontFeatures: features);
                     var shaper = TextShaper.Current;
+
+                    // With features asked for, one can change a character on its own -- zero, ss01, a
+                    // cvNN variant. The fast path draws the cmap glyph, never the shaped one, so such a
+                    // character has to reach the shaper as surely as half of a ligature does. Not
+                    // checked for the defaults: that is the comparison the fast path already made.
+                    var checkAlone = features is not null;
+                    var map = face.CharacterToGlyphMap;
+
+                    var participates = new bool[Last + 1];
+                    var any = false;
 
                     var alone = new ushort[Last + 1];
                     for (var c = First; c <= Last; c++)
@@ -145,10 +179,14 @@ namespace Iciclecreek.Terminal
                         if (one.Length != 1)
                             return null;   // a face this odd is not one to guess about
                         alone[c] = one[0].GlyphIndex;
-                    }
 
-                    var participates = new bool[Last + 1];
-                    var any = false;
+                        if (checkAlone)
+                        {
+                            map.TryGetGlyph(c, out var mapped);
+                            if (mapped != alone[c])
+                                participates[c] = any = true;
+                        }
+                    }
 
                     for (var a = First; a <= Last; a++)
                     {
@@ -190,6 +228,25 @@ namespace Iciclecreek.Terminal
                     // Drawing per cell is both the safe answer and the existing one.
                     return null;
                 }
+        }
+
+        /// <summary>
+        /// A feature list as the probe takes it: the features, and the key an answer for them is
+        /// cached under. Built once per change of setting rather than per ask, so the key -- a string
+        /// -- is not rebuilt for every run.
+        /// </summary>
+        internal sealed class ProbeFeatures
+        {
+            public ProbeFeatures(IReadOnlyList<FontFeature> features)
+            {
+                Features = features;
+                Key = string.Join(",", features);
+            }
+
+            public IReadOnlyList<FontFeature> Features { get; }
+
+            /// <summary>The features in order, as <see cref="FontFeature.ToString"/> writes each.</summary>
+            public string Key { get; }
         }
 
         /// <summary>

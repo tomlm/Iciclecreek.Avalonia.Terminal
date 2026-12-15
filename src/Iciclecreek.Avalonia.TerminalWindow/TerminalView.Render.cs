@@ -1876,6 +1876,25 @@ namespace Iciclecreek.Terminal
                                 baselineOrigin: new Point(0, _baseline));
         }
 
+        /// <summary>
+        /// The glyph the shaper draws for one codepoint on its own under <paramref name="features"/>,
+        /// or <paramref name="cmapGlyph"/> when it does not shape to exactly one real glyph.
+        /// </summary>
+        internal static ushort ShapedGlyph(GlyphTypeface typeface, int codePoint, IReadOnlyList<FontFeature> features,
+                                           ushort cmapGlyph)
+        {
+            try
+            {
+                var shaped = TextShaper.Current.ShapeText(char.ConvertFromUtf32(codePoint).AsMemory(),
+                    new TextShaperOptions(typeface, 16, fontFeatures: features));
+                return shaped.Length == 1 && shaped[0].GlyphIndex != 0 ? shaped[0].GlyphIndex : cmapGlyph;
+            }
+            catch
+            {
+                return cmapGlyph;
+            }
+        }
+
         private FallbackGlyph? ResolveFallbackGlyph(int codePoint, FontStyle style, FontWeight weight)
         {
             try
@@ -1903,6 +1922,12 @@ namespace Iciclecreek.Terminal
             {
                 if (!typeface.CharacterToGlyphMap.TryGetGlyph(codePoint, out var glyph) || glyph == 0)
                     return null;
+
+                // The host's features apply to a fallback face as much as to the primary one: a
+                // slashed zero or a stylistic set's alternate replaces the cmap glyph here too. One
+                // codepoint in one cell, so only a substitution of the character alone can apply.
+                if (_shaping is { Requested: true, Features: { } features })
+                    glyph = ShapedGlyph(typeface, codePoint, features, glyph);
 
                 // The ink from the glyph's outline, measured once at a size of 1 em. GlyphMetrics
                 // is no help: its Width is the advance and its Height is 0.
@@ -2067,7 +2092,7 @@ namespace Iciclecreek.Terminal
                     var formatted = new FormattedText(
                         cell.Content, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                         typeface, EffectiveFontSize, foreground);
-                    ApplyLigatureSetting(formatted);
+                    ApplyFontFeatures(formatted);
 
                     // The glyph is drawn at base size under a scale transform, exactly as
                     // DECDWL/DECDHL lines are — the transform is what makes it big, so hinting,
@@ -2258,7 +2283,7 @@ namespace Iciclecreek.Terminal
 
                         var typeface = new Typeface(FontFamily, cell.GetFontStyle(), cell.GetFontWeight());
                         var formattedText = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, EffectiveFontSize, foreground);
-                        ApplyLigatureSetting(formattedText);
+                        ApplyFontFeatures(formattedText);
                         // The same decorations as the run path, so a doubled line underlines the same way.
                         var (td, curlyBrush) = DecorationsFor(cell, foreground, runStartX * _charWidth,
                                                               cell.GetFontStyle(), cell.GetFontWeight());
@@ -2484,6 +2509,9 @@ namespace Iciclecreek.Terminal
                                 typeface,
                                 EffectiveFontSize,
                                 invertedBrush);
+                            // Redrawn over the cell, so it must be the glyph the cell drew: a slashed
+                            // zero under the cursor stays slashed.
+                            ApplyFontFeatures(formattedText);
                             context.DrawText(formattedText, new Point(posX, posY));
                         }
                     }
@@ -2567,7 +2595,7 @@ namespace Iciclecreek.Terminal
                 typeface,
                 EffectiveFontSize,
                 foreground);
-            ApplyLigatureSetting(formattedText);
+            ApplyFontFeatures(formattedText);
 
             // Bounded by the right edge, and CLIPPED to it. A composition is as long as the user
             // makes it -- an IME buffers a whole phrase before committing -- and this drew it at its

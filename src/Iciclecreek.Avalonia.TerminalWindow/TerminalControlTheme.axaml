@@ -75,6 +75,7 @@
                                        CursorColor="{TemplateBinding CursorColor}"
                                        BoldColor="{TemplateBinding BoldColor}"
                                        Ligatures="{TemplateBinding Ligatures}"
+                                       FontFeatures="{TemplateBinding FontFeatures}"
                                        FaintOpacity="{TemplateBinding FaintOpacity}"
                                        ConvertEol="{TemplateBinding ConvertEol}"
                                        AllowWindowOps="{TemplateBinding AllowWindowOps}"
