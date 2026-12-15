@@ -24,9 +24,6 @@ public class KeyboardLockTests
 {
     private static readonly string Esc = ((char)0x1B).ToString();
 
-    /// <summary>"Nothing was sent" can only mean "nothing within this long" -- see <see cref="PtyWaits"/>.</summary>
-    private const int QuietMs = 150;
-
     private static (TerminalView view, RecordingConnection pty, Window window) LiveView(bool allowKam = true)
     {
         var view = new TerminalView { Process = "" };
@@ -82,11 +79,35 @@ public class KeyboardLockTests
         return e;
     }
 
-    private static async Task<string> Quiet(RecordingConnection pty)
+    /// <summary>Everything sent so far, read once the dispatcher has drained: the point a "nothing was sent" assertion is made at.</summary>
+    /// <remarks>
+    /// A fixed point rather than a fixed window, for a path that reaches the writer without yielding, or
+    /// one the test has awaited to completion. <see cref="RecordingConnection"/> records inline, so a byte
+    /// such a path sent, or sent from a job it posted to the dispatcher, is already in
+    /// <see cref="RecordingConnection.Written"/> here. A path that yields to the thread pool on the way
+    /// gets <see cref="QuietAfterClipboardChord"/>.
+    /// </remarks>
+    private static string Quiet(RecordingConnection pty)
     {
-        await Task.Delay(QuietMs);
         Dispatcher.UIThread.RunJobs();
         return pty.Written;
+    }
+
+    /// <summary>"Nothing was sent" can only mean "nothing within this long" -- see <see cref="PtyWaits"/>.</summary>
+    private const int ClipboardQuietMs = 150;
+
+    /// <summary>
+    /// <see cref="Quiet"/> for a clipboard chord raised as a key event: a fixed window, not a fixed point.
+    /// </summary>
+    /// <remarks>
+    /// The paste and cut chords await the clipboard with ConfigureAwait(false) inside an async void key
+    /// handler, so anything they sent would arrive on the thread pool after the event returned, with no
+    /// task to wait on. Recording inline does not change that; only a window can see it.
+    /// </remarks>
+    private static async Task<string> QuietAfterClipboardChord(RecordingConnection pty)
+    {
+        await Task.Delay(ClipboardQuietMs);
+        return Quiet(pty);
     }
 
     private static string Readable(string s)
@@ -95,7 +116,7 @@ public class KeyboardLockTests
     // ------------------------------------------------------------------ keys
 
     [AvaloniaTest]
-    public async Task Locked_keys_send_nothing()
+    public void Locked_keys_send_nothing()
     {
         var (view, pty, window) = LiveView();
         try
@@ -118,20 +139,20 @@ public class KeyboardLockTests
             foreach (var (name, key, mods, symbol) in keys)
             {
                 Press(view, key, mods, symbol);
-                var leaked = await Quiet(pty);
+                var leaked = Quiet(pty);
                 Assert.That(leaked, Is.Empty, $"{name} reached the process: {Readable(leaked)}");
                 Assert.That(view.IsFocused, Is.True, $"sanity: still focused after {name}");
             }
 
             var tab = Press(view, Key.Tab);
-            Assert.That(await Quiet(pty), Is.Empty, "Tab reached the process");
+            Assert.That(Quiet(pty), Is.Empty, "Tab reached the process");
             Assert.That(tab.Handled, Is.True, "a locked Tab is still the terminal's: it must not move focus");
         }
         finally { window.Close(); }
     }
 
     [AvaloniaTest]
-    public async Task Locked_text_input_and_IME_commits_send_nothing()
+    public void Locked_text_input_and_IME_commits_send_nothing()
     {
         var (view, pty, window) = LiveView();
         try
@@ -141,7 +162,7 @@ public class KeyboardLockTests
             var typed = TypeText(view, "a");
             TypeText(view, "は");    // an IME commit arrives as TextInput with no key behind it
 
-            var sent = await Quiet(pty);
+            var sent = Quiet(pty);
             Assert.That(sent, Is.Empty, "got: " + Readable(sent));
             Assert.That(typed.Handled, Is.True, "the text was the terminal's to drop, not a parent's to take");
         }
@@ -149,7 +170,7 @@ public class KeyboardLockTests
     }
 
     [AvaloniaTest]
-    public async Task Locked_keys_send_no_Win32_records()
+    public void Locked_keys_send_no_Win32_records()
     {
         // Win32 input records are encoded by this view for both halves of a key, and for composed
         // text, so none of them pass through a gated generator.
@@ -163,14 +184,14 @@ public class KeyboardLockTests
             Release(view, Key.A, symbol: "a");
             TypeText(view, "は");
 
-            var sent = await Quiet(pty);
+            var sent = Quiet(pty);
             Assert.That(sent, Is.Empty, "got: " + Readable(sent));
         }
         finally { window.Close(); }
     }
 
     [AvaloniaTest]
-    public async Task Locked_keys_send_nothing_under_Kitty()
+    public void Locked_keys_send_nothing_under_Kitty()
     {
         var (view, pty, window) = LiveView();
         try
@@ -184,7 +205,7 @@ public class KeyboardLockTests
             Release(view, Key.LeftShift, p: PhysicalKey.ShiftLeft);
             Press(view, Key.Left, KeyModifiers.Meta);
 
-            var sent = await Quiet(pty);
+            var sent = Quiet(pty);
             Assert.That(sent, Is.Empty, "got: " + Readable(sent));
         }
         finally { window.Close(); }
@@ -197,7 +218,7 @@ public class KeyboardLockTests
     [AvaloniaTest]
     [TestCase(Key.Left)]
     [TestCase(Key.Right)]
-    public async Task A_locked_Cmd_arrow_stays_handled_and_sends_nothing(Key key)
+    public void A_locked_Cmd_arrow_stays_handled_and_sends_nothing(Key key)
     {
         if (!OperatingSystem.IsMacOS())
             Assert.Ignore("Cmd+Left/Right is the macOS Home/End alias; elsewhere it is a legacy Meta chord, and bubbles");
@@ -210,14 +231,14 @@ public class KeyboardLockTests
             var arrow = Press(view, key, KeyModifiers.Meta);
 
             Assert.That(arrow.Handled, Is.True, "the alias is the terminal's whether or not it may send");
-            Assert.That(await Quiet(pty), Is.Empty);
+            Assert.That(Quiet(pty), Is.Empty);
         }
         finally { window.Close(); }
     }
 
     /// <summary>The legacy Meta chords stay the host's under the lock. Only the alias changed sides.</summary>
     [AvaloniaTest]
-    public async Task A_locked_Meta_chord_still_bubbles_to_the_host()
+    public void A_locked_Meta_chord_still_bubbles_to_the_host()
     {
         var (view, pty, window) = LiveView();
         try
@@ -227,7 +248,7 @@ public class KeyboardLockTests
             var cmdK = Press(view, Key.K, KeyModifiers.Meta, "k");
 
             Assert.That(cmdK.Handled, Is.False);
-            Assert.That(await Quiet(pty), Is.Empty);
+            Assert.That(Quiet(pty), Is.Empty);
         }
         finally { window.Close(); }
     }
@@ -287,7 +308,7 @@ public class KeyboardLockTests
             Lock(view);
             Press(view, Key.A, symbol: "a", p: PhysicalKey.A);
             Release(view, Key.A, symbol: "a", p: PhysicalKey.A);
-            Assert.That(await Quiet(pty), Is.Empty, "sanity: locked");
+            Assert.That(Quiet(pty), Is.Empty, "sanity: locked");
 
             view.Terminal.Write($"{Esc}[2l");
             Press(view, Key.B, symbol: "b", p: PhysicalKey.B);
@@ -314,7 +335,7 @@ public class KeyboardLockTests
             Press(view, Key.A, symbol: "a", p: PhysicalKey.A);
             Release(view, Key.A, symbol: "a", p: PhysicalKey.A);
 
-            var after = await Quiet(pty);
+            var after = Quiet(pty);
             Assert.That(after[before.Length..], Is.Empty, "got: " + Readable(after[before.Length..]));
         }
         finally { window.Close(); }
@@ -351,7 +372,7 @@ public class KeyboardLockTests
     // ------------------------------------------------------- keyboard selection
 
     [AvaloniaTest]
-    public async Task Keyboard_selection_still_extends_while_locked()
+    public void Keyboard_selection_still_extends_while_locked()
     {
         // Shift+arrow only moves the selection on the view, so it is not the keyboard the lock is for.
         var (view, pty, window) = LiveView();
@@ -366,7 +387,7 @@ public class KeyboardLockTests
 
             Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("rld"));
             Assert.That(last.Handled, Is.True);
-            Assert.That(await Quiet(pty), Is.Empty);
+            Assert.That(Quiet(pty), Is.Empty);
         }
         finally { window.Close(); }
     }
@@ -396,7 +417,7 @@ public class KeyboardLockTests
             var cmdX = Press(view, Key.X, KeyModifiers.Meta, "x");
 
             Assert.That(cmdX.Handled, Is.False, "nothing was cut, so the chord is not the terminal's to claim");
-            Assert.That(await Quiet(pty), Is.Empty);
+            Assert.That(await QuietAfterClipboardChord(pty), Is.Empty);
             Assert.That(await clipboard.TryGetTextAsync(), Is.EqualTo("previous"));
             Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("world"));
         }
@@ -421,14 +442,14 @@ public class KeyboardLockTests
 
             // PasteAsync's own check: called directly, nothing in OnKeyDown stands in front of it.
             await view.PasteAsync();
-            var direct = await Quiet(pty);
+            var direct = Quiet(pty);
             Assert.That(direct, Is.Empty, "PasteAsync sent: " + Readable(direct));
 
             // The standard chords are below the key handler's lock, which is what stops them.
             Press(view, Key.V, KeyModifiers.Control | KeyModifiers.Shift, "V");
             Press(view, Key.Insert, KeyModifiers.Shift);
 
-            var sent = await Quiet(pty);
+            var sent = await QuietAfterClipboardChord(pty);
             Assert.That(sent, Is.Empty, "the paste chords sent: " + Readable(sent));
         }
         finally { window.Close(); }
@@ -455,7 +476,7 @@ public class KeyboardLockTests
 
             await view.PasteAsync();
 
-            var sent = await Quiet(pty);
+            var sent = Quiet(pty);
             Assert.That(sent, Is.Empty, "got: " + Readable(sent));
             Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("world"),
                 "nothing replaced the selection, so it is still there");
@@ -482,7 +503,7 @@ public class KeyboardLockTests
             var cut = await view.CutAsync();
 
             Assert.That(cut, Is.False);
-            Assert.That(await Quiet(pty), Is.Empty, "the deletion is keystrokes, and the keyboard is locked");
+            Assert.That(Quiet(pty), Is.Empty, "the deletion is keystrokes, and the keyboard is locked");
             Assert.That(await clipboard.TryGetTextAsync(), Is.EqualTo("previous"), "and the clipboard is untouched");
             Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("world"));
         }
@@ -505,7 +526,7 @@ public class KeyboardLockTests
 
             Assert.That(await view.SelectInputAsync(), Is.False);
             Assert.That(view.Terminal.Selection.HasSelection, Is.False);
-            Assert.That(await Quiet(pty), Is.EqualTo(before));
+            Assert.That(Quiet(pty), Is.EqualTo(before));
         }
         finally { window.Close(); }
     }
@@ -581,7 +602,7 @@ public class KeyboardLockTests
         {
             Lock(view);
             Press(view, Key.A, symbol: "a");
-            Assert.That(await Quiet(pty), Is.Empty, "sanity: locked");
+            Assert.That(Quiet(pty), Is.Empty, "sanity: locked");
 
             view.Terminal.Write($"{Esc}[2l");
             Dispatcher.UIThread.RunJobs();

@@ -41,11 +41,35 @@ internal sealed class RecordingConnection : IPtyConnection
     /// The writer half. Locked because the view writes from whatever thread its async key handler resumed
     /// on, while the test reads <see cref="Written"/> from the headless UI thread.
     /// </summary>
+    /// <remarks>
+    /// The async overloads record inline, on the caller's thread. Inherited from <see cref="Stream"/>
+    /// they queue the Write onto the thread pool, so bytes the view had already sent were not in
+    /// <see cref="Written"/> until a pool thread got round to them -- and a starved pool on a slow CI
+    /// runner made that longer than any wait a test was willing to give it. Inline, a write the view
+    /// makes synchronously is recorded before the event that caused it returns.
+    /// </remarks>
     private sealed class Recorder : Stream
     {
         private readonly MemoryStream _sink;
         public Recorder(MemoryStream sink) => _sink = sink;
         public override void Write(byte[] b, int o, int c) { lock (_sink) _sink.Write(b, o, c); }
+
+        public override Task WriteAsync(byte[] b, int o, int c, CancellationToken ct)
+        {
+            if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
+            Write(b, o, c);
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
+        {
+            if (ct.IsCancellationRequested) return ValueTask.FromCanceled(ct);
+            lock (_sink) _sink.Write(data.Span);
+            return ValueTask.CompletedTask;
+        }
+
+        public override Task FlushAsync(CancellationToken ct)
+            => ct.IsCancellationRequested ? Task.FromCanceled(ct) : Task.CompletedTask;
         public override void Flush() { }
         public override bool CanRead => false;
         public override bool CanSeek => false;
