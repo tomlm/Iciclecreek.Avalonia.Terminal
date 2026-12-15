@@ -53,6 +53,8 @@
                                        FontSize="{TemplateBinding FontSize}"
                                        FontStyle="{TemplateBinding FontStyle}"
                                        FontWeight="{TemplateBinding FontWeight}"
+                                       CellWidthAdjustment="{TemplateBinding CellWidthAdjustment}"
+                                       CellHeightAdjustment="{TemplateBinding CellHeightAdjustment}"
                                        Foreground="{TemplateBinding Foreground}"
                                        Background="{TemplateBinding Background}"
                                        SelectionBrush="{TemplateBinding SelectionBrush}"

@@ -89,6 +89,12 @@ namespace Iciclecreek.Terminal
         private double _charWidth;
         private double _charHeight;
 
+        // The cell the font itself gives, before CellWidthAdjustment/CellHeightAdjustment; and where
+        // that cell's top-left sits inside the adjusted one. See UpdateTextMetrics.
+        private double _fontCellWidth;
+        private double _fontCellHeight;
+        private Vector _glyphOffset;
+
         /// <summary>
         /// The font chain as one comma-separated string, for the Skia layer, which takes a string
         /// rather than a <see cref="FontFamily"/>. Rebuilt with the metrics it has to agree with.
@@ -751,6 +757,27 @@ namespace Iciclecreek.Terminal
             AvaloniaProperty.Register<TerminalView, FontWeight>(
                 nameof(FontWeight),
                 defaultValue: FontWeight.Normal);
+
+        /// <summary>
+        /// How much wider or narrower a cell is than the font's own, as Ghostty's <c>adjust-cell-width</c>:
+        /// <c>CellSizeAdjustment.Percent(-3)</c> narrows every column by 3%. Columns, hit-testing, the
+        /// cursor, selection and block glyphs all follow the adjusted cell. A glyph is centred in a wider
+        /// cell and keeps its left edge in a narrower one, overhanging the next, as Ghostty's renderers place it.
+        /// </summary>
+        public static readonly StyledProperty<CellSizeAdjustment> CellWidthAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalView, CellSizeAdjustment>(
+                nameof(CellWidthAdjustment),
+                defaultValue: CellSizeAdjustment.None);
+
+        /// <summary>
+        /// How much taller or shorter a cell is than the font's own, as Ghostty's <c>adjust-cell-height</c>:
+        /// <c>CellSizeAdjustment.Pixels(-1)</c> takes a pixel off every row. The text is centred vertically
+        /// in the adjusted row, and the cursor keeps the font's height, as Ghostty documents.
+        /// </summary>
+        public static readonly StyledProperty<CellSizeAdjustment> CellHeightAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalView, CellSizeAdjustment>(
+                nameof(CellHeightAdjustment),
+                defaultValue: CellSizeAdjustment.None);
 
         public static readonly StyledProperty<TextDecorationLocation?> TextDecorationsProperty =
             AvaloniaProperty.Register<TerminalView, TextDecorationLocation?>(
@@ -1626,6 +1653,8 @@ namespace Iciclecreek.Terminal
                 FontSizeProperty,
                 FontStyleProperty,
                 FontWeightProperty,
+                CellWidthAdjustmentProperty,
+                CellHeightAdjustmentProperty,
                 TextDecorationsProperty,
                 ForegroundProperty,
                 BackgroundProperty,
@@ -1658,6 +1687,8 @@ namespace Iciclecreek.Terminal
                 ZoomProperty,
                 FontStyleProperty,
                 FontWeightProperty,
+                CellWidthAdjustmentProperty,
+                CellHeightAdjustmentProperty,
                 BufferSizeProperty);
 
             FocusableProperty.OverrideDefaultValue<TerminalView>(true);
@@ -2237,6 +2268,20 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(FontWeightProperty);
             set => SetValue(FontWeightProperty, value);
+        }
+
+        /// <inheritdoc cref="CellWidthAdjustmentProperty"/>
+        public CellSizeAdjustment CellWidthAdjustment
+        {
+            get => GetValue(CellWidthAdjustmentProperty);
+            set => SetValue(CellWidthAdjustmentProperty, value);
+        }
+
+        /// <inheritdoc cref="CellHeightAdjustmentProperty"/>
+        public CellSizeAdjustment CellHeightAdjustment
+        {
+            get => GetValue(CellHeightAdjustmentProperty);
+            set => SetValue(CellHeightAdjustmentProperty, value);
         }
 
         /// <summary>
@@ -4344,6 +4389,16 @@ namespace Iciclecreek.Terminal
         private readonly List<FrontImageDraw> _frontImageDraws = new();
 
         /// <summary>
+        /// One row of a frame between its background pass and its text pass -- see <c>Render</c>.
+        /// <see cref="Runs"/> is null for a doubled row, which draws everything itself.
+        /// </summary>
+        private readonly record struct RowDraw(
+            XT.Buffer.BufferLine Line, int ScreenY, double StartYPos, double RowHeight,
+            LineAttribute Attribute, List<CachedTextRun>? Runs);
+
+        private readonly List<RowDraw> _rowDraws = new();
+
+        /// <summary>
         /// Reads one row into runs. Reads ONLY -- see <see cref="CollectLineRuns"/> for why nothing here
         /// may paint or publish.
         /// </summary>
@@ -4577,7 +4632,9 @@ namespace Iciclecreek.Terminal
                 // Every underline but curly is a text decoration, which Avalonia draws from the font's
                 // own metrics -- see DecorationsFor. Decided BEFORE shaping, because whether a blank run
                 // needs shaping at all depends on it.
-                var (td, underlineBrush) = DecorationsFor(cell, foreground, runStartX * _charWidth, style, weight);
+                // The dash phase in the run's own coordinates, which DrawCellText stretches onto the
+                // adjusted grid: the FONT's cell, so a pattern split by a colour change stays continuous.
+                var (td, underlineBrush) = DecorationsFor(cell, foreground, runStartX * _fontCellWidth, style, weight);
                 var underlineStyle = underlineBrush is null
                     ? XT.Common.UnderlineStyle.None
                     : XT.Common.UnderlineStyle.Curly;

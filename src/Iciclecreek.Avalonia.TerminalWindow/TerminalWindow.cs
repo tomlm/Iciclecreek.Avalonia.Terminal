@@ -119,6 +119,18 @@ namespace Iciclecreek.Terminal
                 nameof(Ligatures),
                 defaultValue: false);
 
+        /// <inheritdoc cref="TerminalView.CellWidthAdjustmentProperty"/>
+        public static readonly StyledProperty<CellSizeAdjustment> CellWidthAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalWindow, CellSizeAdjustment>(
+                nameof(CellWidthAdjustment),
+                defaultValue: CellSizeAdjustment.None);
+
+        /// <inheritdoc cref="TerminalView.CellHeightAdjustmentProperty"/>
+        public static readonly StyledProperty<CellSizeAdjustment> CellHeightAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalWindow, CellSizeAdjustment>(
+                nameof(CellHeightAdjustment),
+                defaultValue: CellSizeAdjustment.None);
+
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
         public static readonly StyledProperty<double> FaintOpacityProperty =
             AvaloniaProperty.Register<TerminalWindow, double>(
@@ -612,6 +624,20 @@ namespace Iciclecreek.Terminal
             set => SetValue(LigaturesProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.CellWidthAdjustmentProperty"/>
+        public CellSizeAdjustment CellWidthAdjustment
+        {
+            get => GetValue(CellWidthAdjustmentProperty);
+            set => SetValue(CellWidthAdjustmentProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.CellHeightAdjustmentProperty"/>
+        public CellSizeAdjustment CellHeightAdjustment
+        {
+            get => GetValue(CellHeightAdjustmentProperty);
+            set => SetValue(CellHeightAdjustmentProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
         public double FaintOpacity
         {
@@ -904,6 +930,8 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.FontSizeProperty, this.GetObservable(FontSizeProperty));
             _terminalControl.Bind(TerminalControl.FontStyleProperty, this.GetObservable(FontStyleProperty));
             _terminalControl.Bind(TerminalControl.FontWeightProperty, this.GetObservable(FontWeightProperty));
+            _terminalControl.Bind(TerminalControl.CellWidthAdjustmentProperty, this.GetObservable(CellWidthAdjustmentProperty));
+            _terminalControl.Bind(TerminalControl.CellHeightAdjustmentProperty, this.GetObservable(CellHeightAdjustmentProperty));
             _terminalControl.Bind(TemplatedControl.ForegroundProperty, this.GetObservable(ForegroundProperty));
             _terminalControl.Bind(TemplatedControl.BackgroundProperty, this.GetObservable(BackgroundProperty));
             _terminalControl.Bind(TerminalControl.SelectionBrushProperty, this.GetObservable(SelectionBrushProperty));
