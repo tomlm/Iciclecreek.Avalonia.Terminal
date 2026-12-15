@@ -19,6 +19,12 @@ namespace Iciclecreek.Terminal.Tests;
 /// silent implementation still fails. An assertion that expects NOTHING keeps a fixed window,
 /// because "nothing was sent" can only ever mean "nothing within this long"; the window is the
 /// assertion's meaning, not a guess.</para>
+///
+/// <para>The exception is a path that never leaves the thread it started on. <see cref="RecordingConnection"/>
+/// records inline, so a handler that reaches the writer without yielding has written before its event
+/// returns, and "nothing" can be asserted once the dispatcher has drained, with no window at all.
+/// KeyboardLockTests does that for its keys and text; a path that awaits off-thread on the way, such
+/// as a clipboard chord, still needs the window.</para>
 /// </remarks>
 internal static class PtyWaits
 {
