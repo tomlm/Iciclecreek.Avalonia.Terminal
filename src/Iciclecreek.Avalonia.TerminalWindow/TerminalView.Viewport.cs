@@ -971,13 +971,34 @@ namespace Iciclecreek.Terminal
                 EffectiveFontSize,
                 Brushes.Black);
 
-            _charWidth = _measureText.Width;
-            _charHeight = _measureText.Height;
+            var (oldWidth, oldHeight, oldOffset) = (_charWidth, _charHeight, _glyphOffset);
+
+            // The font's cell, then the cell the grid uses: the font's changed by CellWidthAdjustment
+            // and CellHeightAdjustment. Every cell calculation reads _charWidth/_charHeight, so it is
+            // the ADJUSTED cell that goes there; only glyph placement needs the font's.
+            _fontCellWidth = _measureText.Width;
+            _fontCellHeight = _measureText.Height;
+            _charWidth = CellWidthAdjustment.Apply(_fontCellWidth);
+            _charHeight = CellHeightAdjustment.Apply(_fontCellHeight);
+
+            // Where the font's own cell sits inside the adjusted one, as Ghostty places it. Vertically
+            // centred, which its adjust-cell-height documents ("The font will be centered vertically in
+            // the cell"). Horizontally centred only when the cell is WIDER -- Ghostty's renderers
+            // centre the glyph in a wider cell and leave it at the left edge of a narrower one, where
+            // it overhangs the next cell rather than the previous.
+            _glyphOffset = new Vector(Math.Max(0, (_charWidth - _fontCellWidth) / 2),
+                                      (_charHeight - _fontCellHeight) / 2);
 
             // Where the glyph path puts its baseline. FormattedText draws from a top-left origin and
             // works this out itself; a GlyphRun is positioned BY its baseline, so the difference has
             // to be known explicitly or every glyph sits a fraction of a line off.
             _baseline = _measureText.Baseline;
+
+            // Cached glyph runs carry the cell width as their advances, and a fallback glyph its centring
+            // in the cell, so a cell that changed makes every one of them wrong.
+            if ((oldWidth > 0 || oldHeight > 0)
+                && (oldWidth != _charWidth || oldHeight != _charHeight || oldOffset != _glyphOffset))
+                InvalidateRunCaches();
 
             // The typefaces a run can ask for, invalidated with the font. Resolving one goes through
             // the font manager, and doing that per run per rebuild was measurable next to the draw

@@ -102,6 +102,8 @@ public partial class MainWindow : Window
 | `InheritEnvironment` | `bool` | `true` | When `true`, the process starts from the host's environment with `EnvironmentVariables` merged on top. Set `false` to give it exactly `EnvironmentVariables` and nothing inherited — for a host that has captured the environment its shells should get. An empty value then sets the variable to the empty string (`FOO=`) instead of removing it. The dictionary must carry everything the program needs (`PATH`, and `SystemRoot` on Windows); `TERM` and `COLORTERM` are still supplied when absent |
 | `FontFamily` | `FontFamily` | Monospace stack | Terminal font family. Defaults to `Cascadia Mono` and friends, falling back to the platform's generic monospace — a terminal must not inherit a proportional UI font. Set it to override |
 | `FontSize` | `double` | Inherited | Terminal font size |
+| `CellWidthAdjustment` | `CellSizeAdjustment` | None | Widen or narrow every cell from the font's own: pixels (`-1`) or a percentage of the font's cell (`-3%`), as Ghostty's `adjust-cell-width`. Columns, the cursor, selection, hit-testing and block glyphs follow the adjusted cell. A glyph is centred in a wider cell and keeps its left edge in a narrower one, as Ghostty's renderers place it |
+| `CellHeightAdjustment` | `CellSizeAdjustment` | None | Make every row taller or shorter than the font's: pixels or a percentage, as Ghostty's `adjust-cell-height`. Text is centred vertically in the row; the cursor keeps the font's height |
 | `Foreground` | `IBrush` | `White` | Default text color |
 | `Background` | `IBrush` | `Black` | Terminal background color |
 | `SelectionBrush` | `IBrush` | Semi-transparent blue | Text selection highlight color |
