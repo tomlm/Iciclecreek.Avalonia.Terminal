@@ -89,6 +89,12 @@ namespace Iciclecreek.Terminal
         private double _charWidth;
         private double _charHeight;
 
+        // The cell the font itself gives, before CellWidthAdjustment/CellHeightAdjustment; and where
+        // that cell's top-left sits inside the adjusted one. See UpdateTextMetrics.
+        private double _fontCellWidth;
+        private double _fontCellHeight;
+        private Vector _glyphOffset;
+
         /// <summary>
         /// The font chain as one comma-separated string, for the Skia layer, which takes a string
         /// rather than a <see cref="FontFamily"/>. Rebuilt with the metrics it has to agree with.
@@ -752,6 +758,27 @@ namespace Iciclecreek.Terminal
                 nameof(FontWeight),
                 defaultValue: FontWeight.Normal);
 
+        /// <summary>
+        /// How much wider or narrower a cell is than the font's own, as Ghostty's <c>adjust-cell-width</c>:
+        /// <c>CellSizeAdjustment.Percent(-3)</c> narrows every column by 3%. Columns, hit-testing, the
+        /// cursor, selection and block glyphs all follow the adjusted cell. A glyph is centred in a wider
+        /// cell and keeps its left edge in a narrower one, overhanging the next, as Ghostty's renderers place it.
+        /// </summary>
+        public static readonly StyledProperty<CellSizeAdjustment> CellWidthAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalView, CellSizeAdjustment>(
+                nameof(CellWidthAdjustment),
+                defaultValue: CellSizeAdjustment.None);
+
+        /// <summary>
+        /// How much taller or shorter a cell is than the font's own, as Ghostty's <c>adjust-cell-height</c>:
+        /// <c>CellSizeAdjustment.Pixels(-1)</c> takes a pixel off every row. The text is centred vertically
+        /// in the adjusted row, and the cursor keeps the font's height, as Ghostty documents.
+        /// </summary>
+        public static readonly StyledProperty<CellSizeAdjustment> CellHeightAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalView, CellSizeAdjustment>(
+                nameof(CellHeightAdjustment),
+                defaultValue: CellSizeAdjustment.None);
+
         public static readonly StyledProperty<TextDecorationLocation?> TextDecorationsProperty =
             AvaloniaProperty.Register<TerminalView, TextDecorationLocation?>(
                 nameof(TextDecorations),
@@ -1401,27 +1428,6 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
-        /// Extra environment variables for the launched process. Null (default) launches it with the host's
-        /// environment unchanged.
-        /// </summary>
-        /// <remarks>
-        /// <para>These are MERGED into the environment the child would otherwise inherit, not substituted for
-        /// it — measured on both platforms: setting one variable took the child's environment from 88 entries
-        /// to 89 on Windows and 31 to 32 on Linux, with the inherited ones, including <c>PATH</c>, still
-        /// present. So a caller can add or override a single variable without having to reconstruct an entire
-        /// environment, which would be the easy way to launch a shell that cannot find anything.</para>
-        /// <para>Named <c>EnvironmentVariables</c> rather than <c>Environment</c>, which is what the PTY layer
-        /// calls it, for one concrete reason: a property called <c>Environment</c> shadows
-        /// <see cref="System.Environment"/> for every subclass, so anyone deriving from this control and
-        /// writing <c>Environment.GetEnvironmentVariable(...)</c> would get a compile error rather than the
-        /// framework. <c>ProcessStartInfo.EnvironmentVariables</c> is the established .NET name for exactly
-        /// this concept.</para>
-        /// <para><c>TERM</c> and <c>COLORTERM</c> are supplied automatically (as <c>xterm-256color</c> and
-        /// <c>truecolor</c>) when this dictionary does not carry them, because nothing else does — the PTY
-        /// layer sets neither, and on Windows there is none in the environment to inherit. Put either in
-        /// here to override it.</para>
-        /// </remarks>
-        /// <summary>
         /// The <c>TERM</c> given to a launched process when the caller supplies none.
         /// </summary>
         /// <remarks>
@@ -1445,6 +1451,33 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public const string DefaultColorTerm = "truecolor";
 
+        /// <summary>
+        /// Extra environment variables for the launched process. Null (default) launches it with the host's
+        /// environment unchanged.
+        /// </summary>
+        /// <remarks>
+        /// <para>These are MERGED into the environment the child would otherwise inherit, not substituted for
+        /// it — measured on both platforms: setting one variable took the child's environment from 88 entries
+        /// to 89 on Windows and 31 to 32 on Linux, with the inherited ones, including <c>PATH</c>, still
+        /// present. So a caller can add or override a single variable without having to reconstruct an entire
+        /// environment, which would be the easy way to launch a shell that cannot find anything.</para>
+        /// <para>Because they are merged, an empty value REMOVES the variable rather than setting it empty, on
+        /// every platform. On macOS and Linux that is a change: before this library moved to Porta.Pty 2.2.5
+        /// (tomlm/Porta.Pty#44), a variable the host process inherited at start-up kept its inherited value,
+        /// and only variables the merge itself supplied were removed. A host that needs a variable set but
+        /// empty, or wants to decide the whole environment itself, sets <see cref="InheritEnvironment"/> to
+        /// <see langword="false"/>, and this dictionary then becomes the child's complete environment.</para>
+        /// <para>Named <c>EnvironmentVariables</c> rather than <c>Environment</c>, which is what the PTY layer
+        /// calls it, for one concrete reason: a property called <c>Environment</c> shadows
+        /// <see cref="System.Environment"/> for every subclass, so anyone deriving from this control and
+        /// writing <c>Environment.GetEnvironmentVariable(...)</c> would get a compile error rather than the
+        /// framework. <c>ProcessStartInfo.EnvironmentVariables</c> is the established .NET name for exactly
+        /// this concept.</para>
+        /// <para><c>TERM</c> and <c>COLORTERM</c> are supplied automatically (as <c>xterm-256color</c> and
+        /// <c>truecolor</c>) when this dictionary does not carry them, because nothing else does — the PTY
+        /// layer sets neither, and on Windows there is none in the environment to inherit. Put either in
+        /// here to override it.</para>
+        /// </remarks>
         public static readonly StyledProperty<IDictionary<string, string>?> EnvironmentVariablesProperty =
             AvaloniaProperty.Register<TerminalView, IDictionary<string, string>?>(
                 nameof(EnvironmentVariables),
@@ -1455,6 +1488,45 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(EnvironmentVariablesProperty);
             set => SetValue(EnvironmentVariablesProperty, value);
+        }
+
+        /// <summary>
+        /// <see langword="true"/> (default) to start the launched process from the host's environment with
+        /// <see cref="EnvironmentVariables"/> merged on top. <see langword="false"/> to give it exactly
+        /// <see cref="EnvironmentVariables"/> and nothing inherited. Read at launch.
+        /// </summary>
+        /// <remarks>
+        /// <para>Named after the <c>PtyOptions</c> member it sets, and does nothing more than set it.</para>
+        /// <para>What it is for: a host that already holds the environment its shells should get — a login
+        /// environment it captured, say — and needs it used as given. A merge cannot do that, because in a
+        /// merge an empty value removes the variable (see <see cref="EnvironmentVariables"/>), so a variable
+        /// the user exported as empty (<c>FOO=</c>) would arrive unset. With this off, an empty value sets the
+        /// variable to the empty string, as a shell's own <c>export FOO=</c> would.</para>
+        /// <para>With this off the dictionary is the WHOLE environment, so it has to carry everything the
+        /// program needs to run: <c>PATH</c> at the least, and on Windows <c>SystemRoot</c> as well, without
+        /// which much of Windows cannot load. A null dictionary means an environment with only the two
+        /// variables below in it.</para>
+        /// <para><c>TERM</c> and <c>COLORTERM</c> are still supplied when the dictionary does not carry them,
+        /// exactly as when inheriting: they describe this terminal, not the host, and an environment captured
+        /// from outside a terminal (an app launched from the desktop) has no <c>TERM</c> to pass on. Put either
+        /// in the dictionary to override it.</para>
+        /// <para>The same on Windows: the PTY layer builds the child's environment block from the dictionary as
+        /// given, so an empty value is present in it, set and empty. Programs differ in what they make of an
+        /// empty variable there — <c>cmd.exe</c>'s <c>%FOO%</c> expansion treats one like an undefined
+        /// variable, while <c>set</c> lists it — but that is the program's reading, not something this
+        /// terminal decides.</para>
+        /// <para>On by default, so a launch is exactly what it was before this property existed.</para>
+        /// </remarks>
+        public static readonly StyledProperty<bool> InheritEnvironmentProperty =
+            AvaloniaProperty.Register<TerminalView, bool>(
+                nameof(InheritEnvironment),
+                defaultValue: true);
+
+        /// <inheritdoc cref="InheritEnvironmentProperty"/>
+        public bool InheritEnvironment
+        {
+            get => GetValue(InheritEnvironmentProperty);
+            set => SetValue(InheritEnvironmentProperty, value);
         }
 
         /// <summary>The emulator options this view reads. See the property for the identity rules.</summary>
@@ -1626,6 +1698,8 @@ namespace Iciclecreek.Terminal
                 FontSizeProperty,
                 FontStyleProperty,
                 FontWeightProperty,
+                CellWidthAdjustmentProperty,
+                CellHeightAdjustmentProperty,
                 TextDecorationsProperty,
                 ForegroundProperty,
                 BackgroundProperty,
@@ -1658,6 +1732,8 @@ namespace Iciclecreek.Terminal
                 ZoomProperty,
                 FontStyleProperty,
                 FontWeightProperty,
+                CellWidthAdjustmentProperty,
+                CellHeightAdjustmentProperty,
                 BufferSizeProperty);
 
             FocusableProperty.OverrideDefaultValue<TerminalView>(true);
@@ -2237,6 +2313,20 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(FontWeightProperty);
             set => SetValue(FontWeightProperty, value);
+        }
+
+        /// <inheritdoc cref="CellWidthAdjustmentProperty"/>
+        public CellSizeAdjustment CellWidthAdjustment
+        {
+            get => GetValue(CellWidthAdjustmentProperty);
+            set => SetValue(CellWidthAdjustmentProperty, value);
+        }
+
+        /// <inheritdoc cref="CellHeightAdjustmentProperty"/>
+        public CellSizeAdjustment CellHeightAdjustment
+        {
+            get => GetValue(CellHeightAdjustmentProperty);
+            set => SetValue(CellHeightAdjustmentProperty, value);
         }
 
         /// <summary>
@@ -4344,6 +4434,16 @@ namespace Iciclecreek.Terminal
         private readonly List<FrontImageDraw> _frontImageDraws = new();
 
         /// <summary>
+        /// One row of a frame between its background pass and its text pass -- see <c>Render</c>.
+        /// <see cref="Runs"/> is null for a doubled row, which draws everything itself.
+        /// </summary>
+        private readonly record struct RowDraw(
+            XT.Buffer.BufferLine Line, int ScreenY, double StartYPos, double RowHeight,
+            LineAttribute Attribute, List<CachedTextRun>? Runs);
+
+        private readonly List<RowDraw> _rowDraws = new();
+
+        /// <summary>
         /// Reads one row into runs. Reads ONLY -- see <see cref="CollectLineRuns"/> for why nothing here
         /// may paint or publish.
         /// </summary>
@@ -4577,7 +4677,9 @@ namespace Iciclecreek.Terminal
                 // Every underline but curly is a text decoration, which Avalonia draws from the font's
                 // own metrics -- see DecorationsFor. Decided BEFORE shaping, because whether a blank run
                 // needs shaping at all depends on it.
-                var (td, underlineBrush) = DecorationsFor(cell, foreground, runStartX * _charWidth, style, weight);
+                // The dash phase in the run's own coordinates, which DrawCellText stretches onto the
+                // adjusted grid: the FONT's cell, so a pattern split by a colour change stays continuous.
+                var (td, underlineBrush) = DecorationsFor(cell, foreground, runStartX * _fontCellWidth, style, weight);
                 var underlineStyle = underlineBrush is null
                     ? XT.Common.UnderlineStyle.None
                     : XT.Common.UnderlineStyle.Curly;

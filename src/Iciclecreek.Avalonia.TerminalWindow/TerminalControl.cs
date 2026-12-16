@@ -104,11 +104,29 @@ namespace Iciclecreek.Terminal
                 nameof(EnvironmentVariables),
                 defaultValue: null);
 
+        /// <inheritdoc cref="TerminalView.InheritEnvironmentProperty"/>
+        public static readonly StyledProperty<bool> InheritEnvironmentProperty =
+            AvaloniaProperty.Register<TerminalControl, bool>(
+                nameof(InheritEnvironment),
+                defaultValue: true);
+
         /// <inheritdoc cref="TerminalView.LigaturesProperty"/>
         public static readonly StyledProperty<bool> LigaturesProperty =
             AvaloniaProperty.Register<TerminalControl, bool>(
                 nameof(Ligatures),
                 defaultValue: false);
+
+        /// <inheritdoc cref="TerminalView.CellWidthAdjustmentProperty"/>
+        public static readonly StyledProperty<CellSizeAdjustment> CellWidthAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalControl, CellSizeAdjustment>(
+                nameof(CellWidthAdjustment),
+                defaultValue: CellSizeAdjustment.None);
+
+        /// <inheritdoc cref="TerminalView.CellHeightAdjustmentProperty"/>
+        public static readonly StyledProperty<CellSizeAdjustment> CellHeightAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalControl, CellSizeAdjustment>(
+                nameof(CellHeightAdjustment),
+                defaultValue: CellSizeAdjustment.None);
 
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
         public static readonly StyledProperty<double> FaintOpacityProperty =
@@ -415,6 +433,20 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(LigaturesProperty);
             set => SetValue(LigaturesProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.CellWidthAdjustmentProperty"/>
+        public CellSizeAdjustment CellWidthAdjustment
+        {
+            get => GetValue(CellWidthAdjustmentProperty);
+            set => SetValue(CellWidthAdjustmentProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.CellHeightAdjustmentProperty"/>
+        public CellSizeAdjustment CellHeightAdjustment
+        {
+            get => GetValue(CellHeightAdjustmentProperty);
+            set => SetValue(CellHeightAdjustmentProperty, value);
         }
 
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
@@ -883,6 +915,13 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(EnvironmentVariablesProperty);
             set => SetValue(EnvironmentVariablesProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.InheritEnvironmentProperty"/>
+        public bool InheritEnvironment
+        {
+            get => GetValue(InheritEnvironmentProperty);
+            set => SetValue(InheritEnvironmentProperty, value);
         }
 
         /// <summary>
