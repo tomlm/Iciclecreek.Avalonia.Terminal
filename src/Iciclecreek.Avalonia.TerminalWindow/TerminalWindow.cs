@@ -30,6 +30,10 @@ namespace Iciclecreek.Terminal
                 nameof(SelectionBrush),
                 defaultValue: new SolidColorBrush(Color.FromArgb(128, 0, 120, 215)));
 
+        /// <inheritdoc cref="TerminalView.CellColorsProperty"/>
+        public static readonly StyledProperty<TerminalCellColors> CellColorsProperty =
+            TerminalView.CellColorsProperty.AddOwner<TerminalWindow>();
+
         public static readonly StyledProperty<string> ProcessProperty =
             AvaloniaProperty.Register<TerminalWindow, string>(
                 nameof(Process),
@@ -119,6 +123,10 @@ namespace Iciclecreek.Terminal
                 nameof(TextDecorations),
                 defaultValue: null);
 
+        /// <inheritdoc cref="TerminalView.FontOptionsProperty"/>
+        public static readonly StyledProperty<TerminalFontOptions?> FontOptionsProperty =
+            TerminalView.FontOptionsProperty.AddOwner<TerminalWindow>();
+
         /// <inheritdoc cref="TerminalView.LigaturesProperty"/>
         public static readonly StyledProperty<bool> LigaturesProperty =
             AvaloniaProperty.Register<TerminalWindow, bool>(
@@ -136,6 +144,14 @@ namespace Iciclecreek.Terminal
             AvaloniaProperty.Register<TerminalWindow, CellSizeAdjustment>(
                 nameof(CellHeightAdjustment),
                 defaultValue: CellSizeAdjustment.None);
+
+        /// <inheritdoc cref="TerminalView.DrawingMetricsProperty"/>
+        public static readonly StyledProperty<TerminalDrawingMetrics> DrawingMetricsProperty =
+            TerminalView.DrawingMetricsProperty.AddOwner<TerminalWindow>();
+
+        /// <inheritdoc cref="TerminalView.HollowBlockCursorProperty"/>
+        public static readonly StyledProperty<bool> HollowBlockCursorProperty =
+            TerminalView.HollowBlockCursorProperty.AddOwner<TerminalWindow>();
 
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
         public static readonly StyledProperty<double> FaintOpacityProperty =
@@ -241,6 +257,13 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(SelectionBrushProperty);
             set => SetValue(SelectionBrushProperty, value);
+        }
+
+        /// <inheritdoc cref="CellColorsProperty"/>
+        public TerminalCellColors CellColors
+        {
+            get => GetValue(CellColorsProperty);
+            set => SetValue(CellColorsProperty, value);
         }
 
         /// <summary>
@@ -629,7 +652,13 @@ namespace Iciclecreek.Terminal
             set => SetValue(BoldColorProperty, value);
         }
 
-        /// <inheritdoc cref="TerminalView.CursorStyleProperty"/>
+        /// <inheritdoc cref="TerminalView.FontOptionsProperty"/>
+        public TerminalFontOptions? FontOptions
+        {
+            get => GetValue(FontOptionsProperty);
+            set => SetValue(FontOptionsProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.LigaturesProperty"/>
         public bool Ligatures
         {
@@ -649,6 +678,20 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(CellHeightAdjustmentProperty);
             set => SetValue(CellHeightAdjustmentProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.DrawingMetricsProperty"/>
+        public TerminalDrawingMetrics DrawingMetrics
+        {
+            get => GetValue(DrawingMetricsProperty);
+            set => SetValue(DrawingMetricsProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.HollowBlockCursorProperty"/>
+        public bool HollowBlockCursor
+        {
+            get => GetValue(HollowBlockCursorProperty);
+            set => SetValue(HollowBlockCursorProperty, value);
         }
 
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
@@ -945,9 +988,12 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.FontWeightProperty, this.GetObservable(FontWeightProperty));
             _terminalControl.Bind(TerminalControl.CellWidthAdjustmentProperty, this.GetObservable(CellWidthAdjustmentProperty));
             _terminalControl.Bind(TerminalControl.CellHeightAdjustmentProperty, this.GetObservable(CellHeightAdjustmentProperty));
+            _terminalControl.Bind(TerminalControl.DrawingMetricsProperty, this.GetObservable(DrawingMetricsProperty));
+            _terminalControl.Bind(TerminalControl.HollowBlockCursorProperty, this.GetObservable(HollowBlockCursorProperty));
             _terminalControl.Bind(TemplatedControl.ForegroundProperty, this.GetObservable(ForegroundProperty));
             _terminalControl.Bind(TemplatedControl.BackgroundProperty, this.GetObservable(BackgroundProperty));
             _terminalControl.Bind(TerminalControl.SelectionBrushProperty, this.GetObservable(SelectionBrushProperty));
+            _terminalControl.Bind(TerminalControl.CellColorsProperty, this.GetObservable(CellColorsProperty));
             _terminalControl.Bind(TerminalControl.GutterWidthProperty, this.GetObservable(GutterWidthProperty));
             _terminalControl.Bind(TerminalControl.GutterPromptBrushProperty, this.GetObservable(GutterPromptBrushProperty));
             _terminalControl.Bind(TerminalControl.GutterSuccessBrushProperty, this.GetObservable(GutterSuccessBrushProperty));
@@ -978,6 +1024,7 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.TextDecorationsProperty, this.GetObservable(TextDecorationsProperty));
             _terminalControl.Bind(TerminalControl.CursorColorProperty, this.GetObservable(CursorColorProperty));
             _terminalControl.Bind(TerminalControl.BoldColorProperty, this.GetObservable(BoldColorProperty));
+            _terminalControl.Bind(TerminalControl.FontOptionsProperty, this.GetObservable(FontOptionsProperty));
             _terminalControl.Bind(TerminalControl.LigaturesProperty, this.GetObservable(LigaturesProperty));
             _terminalControl.Bind(TemplatedControl.FontFeaturesProperty, this.GetObservable(FontFeaturesProperty));
             _terminalControl.Bind(TerminalControl.FaintOpacityProperty, this.GetObservable(FaintOpacityProperty));
