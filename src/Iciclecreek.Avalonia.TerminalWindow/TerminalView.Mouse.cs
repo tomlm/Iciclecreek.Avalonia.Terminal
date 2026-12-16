@@ -46,6 +46,8 @@ namespace Iciclecreek.Terminal
                 var col = PointerColumn(point.X);
                 var row = PointerRow(point.Y);
 
+                _lastReportedMotion = null;
+
                 // Any press hands selection back to the mouse — a later Shift+arrow re-anchors at the
                 // cursor rather than extending whatever the pointer just drew. FIRST, so it still runs
                 // when the Ctrl+Click path below returns early.
@@ -56,23 +58,32 @@ namespace Iciclecreek.Terminal
                 // the hover state, which goes stale whenever the viewport moves without the pointer
                 // (wheel scroll, new output), and armed here but raised on release the way other
                 // terminals do it.
-                _pendingUrlClick = null;
+                _pendingUrlClicks.Remove(e.Pointer.Id);
                 if (LinkModifiersHeld(e.KeyModifiers) &&
                     e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
                 {
                     var pressed = FindUrlAtColumn(_terminal.Buffer.ViewportY + row, col);
                     if (pressed != null)
                     {
-                        _pendingUrlClick = pressed;
+                        _lastClick = null;
+                        _pendingUrlClicks[e.Pointer.Id] = pressed;
                         e.Handled = true;
                         return;
                     }
                 }
 
-                // Check if we should handle selection (app doesn't want mouse, or Shift override)
-                if (ShouldHandleSelection(e.KeyModifiers))
+                if (!ShouldReportMouse(e.KeyModifiers))
                 {
+                    // The emulator has one local selection. A second local pointer
+                    // cannot take over the first pointer's pending or active drag.
+                    if (_selectingPointerId is { } owner && owner != e.Pointer.Id)
+                    {
+                        e.Handled = true;
+                        return;
+                    }
                     var props = e.GetCurrentPoint(this).Properties;
+                    if (!props.IsLeftButtonPressed)
+                        _lastClick = null;
 
                     // Right-click: copy if selection exists, otherwise paste
                     if (props.IsRightButtonPressed)
@@ -112,7 +123,7 @@ namespace Iciclecreek.Terminal
                     }
 
                     // Determine selection mode based on click count
-                    var clickCount = e.ClickCount;
+                    var clickCount = props.IsLeftButtonPressed ? SelectionClickCount(e, point) : e.ClickCount;
                     var mode = clickCount switch
                     {
                         2 => XT.Selection.SelectionMode.Word,
@@ -120,6 +131,7 @@ namespace Iciclecreek.Terminal
                         _ => XT.Selection.SelectionMode.Normal
                     };
 
+                    _selectingPointerId = e.Pointer.Id;
                     if (mode == XT.Selection.SelectionMode.Normal && !ShowCaretOnClick)
                     {
                         // Defer single-click selection until the pointer actually moves;
@@ -129,14 +141,12 @@ namespace Iciclecreek.Terminal
                         // names different content than it did when the user clicked -- so the
                         // selection began somewhere they had not pressed. Absolute rows do not move.
                         _pendingSelectionStart = (col, _terminal.Buffer.ViewportY + row);
-                        _isSelecting = true;
                     }
                     else
                     {
                         // Word / line select, or ShowCaretOnClick=true — start immediately.
                         int viewportRow = row;
                         _terminal.Selection.StartSelection(col, viewportRow, mode);
-                        _isSelecting = true;
                         _pendingSelectionStart = null;
                         RequestPaint();
                     }
@@ -144,17 +154,16 @@ namespace Iciclecreek.Terminal
                     return;
                 }
 
-                // Forward mouse event to application
-                if (_ptyConnection == null)
-                    return;
-
+                _lastClick = null;
+                var session = SessionId;
                 var button = ConvertPointerButton(e.GetCurrentPoint(this).Properties);
                 var modifiers = ConvertAvaloniaModifiers(e.KeyModifiers);
 
                 var sequence = _terminal.GenerateMouseEvent(button, col, row, PointerPixelX(point.X), PointerPixelY(point.Y), XT.Input.MouseEventType.Down, modifiers);
                 if (!string.IsNullOrEmpty(sequence))
                 {
-                    await SendToPtyAsync(sequence).ConfigureAwait(false);
+                    _reportedPresses[e.Pointer.Id] = new(session, button, point, e.KeyModifiers);
+                    await SendToPtyAsync(sequence, session: session).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -163,17 +172,21 @@ namespace Iciclecreek.Terminal
             }
         }
 
-        protected override async void OnPointerReleased(PointerReleasedEventArgs e)
+        protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             base.OnPointerReleased(e);
 
             try
             {
+                if (TryTakeReportedPress(e, out var press))
+                {
+                    FinishReportedPress(press with { Point = e.GetPosition(this), Keys = e.KeyModifiers });
+                    return;
+                }
+
                 // Complete a Ctrl+Click armed on press. Handling the release too keeps a mouse-reporting
                 // application from seeing an "up" with no matching "down".
-                var pendingUrl = _pendingUrlClick;
-                _pendingUrlClick = null;
-                if (pendingUrl != null)
+                if (_pendingUrlClicks.Remove(e.Pointer.Id, out var pendingUrl))
                 {
                     var releasePoint = e.GetPosition(this);
                     var releaseCol = PointerColumn(releasePoint.X);
@@ -190,7 +203,7 @@ namespace Iciclecreek.Terminal
                 }
 
                 // If we were selecting, end selection
-                if (_isSelecting)
+                if (_selectingPointerId == e.Pointer.Id)
                 {
                     if (_pendingSelectionStart.HasValue)
                     {
@@ -202,26 +215,9 @@ namespace Iciclecreek.Terminal
                     {
                         _terminal.Selection.EndSelection();
                     }
-                    _isSelecting = false;
+                    _selectingPointerId = null;
                     e.Handled = true;
                     return;
-                }
-
-                // Forward mouse event to application
-                if (_ptyConnection == null)
-                    return;
-
-                var point = e.GetPosition(this);
-                var col = PointerColumn(point.X);
-                var row = PointerRow(point.Y);
-
-                var button = ConvertPointerButton(e.GetCurrentPoint(this).Properties, e.InitialPressMouseButton);
-                var modifiers = ConvertAvaloniaModifiers(e.KeyModifiers);
-
-                var sequence = _terminal.GenerateMouseEvent(button, col, row, PointerPixelX(point.X), PointerPixelY(point.Y), XT.Input.MouseEventType.Up, modifiers);
-                if (!string.IsNullOrEmpty(sequence))
-                {
-                    await SendToPtyAsync(sequence).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
@@ -241,8 +237,11 @@ namespace Iciclecreek.Terminal
                 var row = PointerRow(point.Y);
                 _lastPointerCell = (row, col);
 
+                if (_lastClick is { } last && !last.Area.Contains(point))
+                    _lastClick = null;
+
                 // If we're selecting, update the selection
-                if (_isSelecting)
+                if (_selectingPointerId == e.Pointer.Id)
                 {
                     // Dragging out a selection isn't hovering — drop the hand cursor and underline
                     // rather than leaving them stuck for the length of the drag.
@@ -289,16 +288,23 @@ namespace Iciclecreek.Terminal
                 int bufferLine = _terminal.Buffer.ViewportY + row;
                 UpdateHoveredUrl(bufferLine, col, e.KeyModifiers);
 
-                // Forward mouse event to application
-                if (_ptyConnection == null)
+                var button = ConvertPointerButton(e.GetCurrentPoint(this).Properties);
+                var dragging = button != XT.Input.MouseButton.None;
+                if (dragging)
+                {
+                    // A host press (including a link or clipboard gesture) never starts an application drag.
+                    if (!_reportedPresses.TryGetValue(e.Pointer.Id, out var press) || press.Session != SessionId)
+                        return;
+                    _reportedPresses[e.Pointer.Id] = press with { Point = point, Keys = e.KeyModifiers };
+                }
+                else if (!ShouldReportMouse(e.KeyModifiers, hover: true))
+                {
+                    _lastReportedMotion = null;
                     return;
+                }
 
-                var props = e.GetCurrentPoint(this).Properties;
                 var modifiers = ConvertAvaloniaModifiers(e.KeyModifiers);
-                var button = ConvertPointerButton(props);
-                var eventType = (props.IsLeftButtonPressed || props.IsMiddleButtonPressed || props.IsRightButtonPressed)
-                    ? XT.Input.MouseEventType.Drag
-                    : XT.Input.MouseEventType.Move;
+                var eventType = dragging ? XT.Input.MouseEventType.Drag : XT.Input.MouseEventType.Move;
 
                 // Once per position the report can express, not once per pointer event.
                 //
@@ -370,37 +376,32 @@ namespace Iciclecreek.Terminal
         {
             base.OnPointerWheelChanged(e);
 
-            // Number of lines to scroll per wheel notch
-            const int scrollLines = 3;
-
-            // Delta.Y is positive when scrolling up (towards user), negative when scrolling down
-            var delta = e.Delta.Y;
-            if (delta == 0)
+            if (!double.IsFinite(e.Delta.Y) || e.Delta.Y == 0)
                 return;
 
-            // ShouldHandleSelection rather than the tracking mode alone, which is the same question
-            // asked the same way as for a click: Shift is the host's override, and it means "this
-            // gesture is mine, not the application's". It worked for Shift+click and not for
-            // Shift+wheel, so the one way to scroll a terminal's own scrollback while a full-screen
-            // application had the mouse did nothing.
-            if (_ptyConnection != null && !ShouldHandleSelection(e.KeyModifiers))
+            var session = SessionId;
+            var delta = e.Delta.Y * WheelMultiplier(e);
+            e.Handled = true;
+            if (_disposed || session != SessionId || delta == 0)
+                return;
+
+            // X10 accepts only presses. Choose the local accumulator before consuming any
+            // fractions that cannot become application reports.
+            if (ShouldReportMouse(e.KeyModifiers) && _terminal.MouseTrackingMode != XT.Input.MouseTrackingMode.X10)
             {
                 // The app owns the wheel — report NOTCHES to it, and notches are what Delta.Y already
                 // counts: one per detent. Accumulate so a trackpad's fractional stream turns into whole
                 // notches instead of one report per micro-event (which flies a pager past the end) or none
                 // at all.
                 //
-                // Deliberately NOT scaled by scrollLines. That multiplier is the local scrollback's "three
+                // Deliberately NOT scaled by the local line count. That multiplier is the local scrollback's "three
                 // lines per detent" convention and has no meaning here: an app receives discrete wheel
                 // reports and applies its own step. Scaling it sent three reports per detent, tripling the
                 // scroll speed of every mouse-tracking application — vim, less, htop — against a baseline
                 // of exactly one.
                 var notches = TakeWheelSteps(ref _wheelResidualApp, delta);
                 if (notches == 0)
-                {
-                    e.Handled = true;
                     return;
-                }
 
                 var point = e.GetPosition(this);
                 var col = PointerColumn(point.X);
@@ -416,33 +417,14 @@ namespace Iciclecreek.Terminal
                 var sequence = _terminal.GenerateMouseEvent(button, col, row, pixelX, pixelY, eventType, modifiers);
                 if (!string.IsNullOrEmpty(sequence))
                 {
-                    // Mark handled BEFORE the await — after it the event has already finished bubbling.
-                    e.Handled = true;
                     var repeated = string.Concat(Enumerable.Repeat(sequence, Math.Min(Math.Abs(notches), 12)));
-                    await SendToPtyAsync(repeated).ConfigureAwait(false);
+                    await SendToPtyAsync(repeated, session: session).ConfigureAwait(false);
                     return;
                 }
             }
 
-            // Scroll up (negative delta to ViewportY) when wheel scrolls up (positive delta)
-            // Scroll down (positive delta to ViewportY) when wheel scrolls down (negative delta)
-            int linesToScroll = -TakeWheelSteps(ref _wheelResidual, delta * scrollLines);
-
-            if (linesToScroll != 0)
-            {
-                // Calculate new viewport position
-                int newViewportY = Math.Clamp(
-                    ViewportY + linesToScroll,
-                    0,
-                    MaxScrollback);
-
-                if (newViewportY != ViewportY)
-                {
-                    ViewportY = newViewportY;
-                }
-            }
-
-            e.Handled = true;
+            // A positive wheel delta moves the viewport toward older lines.
+            ScrollLines(-TakeWheelSteps(ref _wheelResidual, delta * 3));
         }
 
         /// <summary>
@@ -455,14 +437,16 @@ namespace Iciclecreek.Terminal
             if (residual != 0 && Math.Sign(step) != Math.Sign(residual))
                 residual = 0;
 
-            residual += step;
+            // Adding a fraction to a clamped step can round to ±2^31. Clamp the sum
+            // symmetrically so both negation and Math.Abs are safe for the caller.
+            residual = Math.Clamp(residual + step, -int.MaxValue, int.MaxValue);
 
             var whole = Math.Truncate(residual);
             residual -= whole;
             return (int)whole;
         }
 
-        private XT.Input.MouseButton ConvertPointerButton(PointerPointProperties props, MouseButton? releasedButton = null)
+        private static XT.Input.MouseButton ConvertPointerButton(PointerPointProperties props)
         {
             if (props.IsLeftButtonPressed)
                 return XT.Input.MouseButton.Left;
@@ -470,17 +454,6 @@ namespace Iciclecreek.Terminal
                 return XT.Input.MouseButton.Middle;
             if (props.IsRightButtonPressed)
                 return XT.Input.MouseButton.Right;
-
-            if (releasedButton.HasValue)
-            {
-                return releasedButton.Value switch
-                {
-                    MouseButton.Left => XT.Input.MouseButton.Left,
-                    MouseButton.Middle => XT.Input.MouseButton.Middle,
-                    MouseButton.Right => XT.Input.MouseButton.Right,
-                    _ => XT.Input.MouseButton.None
-                };
-            }
 
             return XT.Input.MouseButton.None;
         }
@@ -580,7 +553,7 @@ namespace Iciclecreek.Terminal
         /// </summary>
         private void RefreshHoverForModifierKey(KeyEventArgs e, bool pressed)
         {
-            if (!LinkHighlightRequiresModifier || _lastPointerCell is not { } cell || _isSelecting)
+            if (!LinkHighlightRequiresModifier || _lastPointerCell is not { } cell || _selectingPointerId.HasValue)
                 return;
 
             var key = e.Key switch

@@ -35,7 +35,7 @@ namespace Iciclecreek.Terminal
     {
         /// <summary>
         /// Return the view to the tail and resume following — what a host's "jump to bottom" affordance
-        /// calls, and what typing does implicitly. A no-op in the alternate buffer, which has no scrollback
+        /// calls, and what typing does by default. A no-op in the alternate buffer, which has no scrollback
         /// of its own, and when <see cref="AutoScrollToBottom"/> is off.
         /// </summary>
         /// <remarks>
@@ -51,7 +51,7 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public void FollowTail()
         {
-            if (_isAlternateBuffer || !_autoScroll)
+            if (!_autoScroll || _terminal == null || _terminal.IsAlternateBufferActive)
                 return;
 
             _followBottom = true;
@@ -62,6 +62,39 @@ namespace Iciclecreek.Terminal
             var max = MaxScrollback;
             if (ViewportY < max)
                 ViewportY = max;
+        }
+
+        private (int Max, int Y, bool Alternate, long Top) BeginOutput()
+        {
+            // Sampled BEFORE the write. Ordering is the subtle part: once _terminal.Write has run
+            // YBase has already advanced, so a view that genuinely WAS at the tail reads as
+            // not-following and the terminal stops following its own output.
+
+            // Use the emulator's current screen. The UI property follows a buffer switch asynchronously.
+            bool alternate = _terminal.IsAlternateBufferActive;
+            _followBottom = alternate || (_autoScroll && _terminal.Buffer.IsAtBottom);
+            var y = _terminal.Buffer.ViewportY;
+            return (MaxScrollback, y, alternate, _terminal.Buffer.TrimmedLines + y);
+        }
+
+        private void ApplyOutputScroll(long top, bool wasAlternate)
+        {
+            if (wasAlternate || _terminal.IsAlternateBufferActive)
+            {
+                // Never carry the alternate screen's position back to the normal buffer.
+                _followBottom = _terminal.IsAlternateBufferActive || (_autoScroll && _terminal.Buffer.IsAtBottom);
+                return;
+            }
+
+            // The emulator itself advances a viewport at the bottom, so disabling auto-scroll
+            // requires restoring the old line, accounting for any ring evictions during this write.
+            if (!_autoScroll)
+                _terminal.Buffer.ViewportY = (int)Math.Clamp(top - _terminal.Buffer.TrimmedLines, 0, MaxScrollback);
+            else if (_followBottom || _scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Output))
+            {
+                _terminal.Buffer.ScrollToBottom();
+                _followBottom = true;
+            }
         }
 
         /// <summary>Scroll the scrollback up by one screenful. Clamped at the top.</summary>
@@ -671,6 +704,7 @@ namespace Iciclecreek.Terminal
         protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
         {
             base.OnAttachedToVisualTree(e);
+            AddHandler(PointerReleasedEvent, ObserveHandledRelease, RoutingStrategies.Bubble, handledEventsToo: true);
 
             _windowInfoSource = TopLevel.GetTopLevel(this);
             if (_windowInfoSource is WindowBase window)
@@ -683,6 +717,7 @@ namespace Iciclecreek.Terminal
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
+            RemoveHandler(PointerReleasedEvent, ObserveHandledRelease);
             base.OnDetachedFromVisualTree(e);
 
             // The last answers stay published: a view out of the tree (a hidden tab) still gets
@@ -700,20 +735,6 @@ namespace Iciclecreek.Terminal
         {
             if (e.Property == Window.WindowStateProperty || e.Property == Window.TitleProperty)
                 PublishWindowInfo();
-        }
-
-        /// <summary>
-        /// Determines if the terminal should handle text selection vs forwarding mouse to app.
-        /// Selection is handled when: (1) app hasn't captured mouse, OR (2) Shift is held (override)
-        /// and the app has not claimed Shift for itself with XTSHIFTESCAPE (CSI &gt; 1 s).
-        /// </summary>
-        private bool ShouldHandleSelection(KeyModifiers modifiers)
-        {
-            bool appWantsMouse = _terminal.MouseTrackingMode != XT.Input.MouseTrackingMode.None;
-            bool shiftOverride = modifiers.HasFlag(KeyModifiers.Shift) && !_terminal.ShiftEscape;
-
-            // Handle selection if app doesn't want mouse, OR if Shift override is active
-            return !appWantsMouse || shiftOverride;
         }
 
         /// <summary>

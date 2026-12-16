@@ -33,11 +33,35 @@ namespace Iciclecreek.Terminal
 
     public partial class TerminalView
     {
+        /// <summary>
+        /// Optional synchronous callback on the UI thread for each local launch. Receives the
+        /// completed options immediately before spawn, including arguments and environment.
+        /// </summary>
+        /// <remarks>
+        /// Set before showing the terminal for automatic launches. Mutate only the supplied
+        /// instance during the call. Do not retain it or start another launch from the callback.
+        /// Throwing or recursively launching aborts the attempt with a generic error. Retry
+        /// explicitly with <see cref="LaunchProcess()"/>. Attaching an existing PTY skips this hook.
+        /// </remarks>
+        public static readonly StyledProperty<Action<PtyOptions>?> ConfigurePtyOptionsProperty =
+            AvaloniaProperty.Register<TerminalView, Action<PtyOptions>?>(nameof(ConfigurePtyOptions));
+
+        /// <inheritdoc cref="ConfigurePtyOptionsProperty"/>
+        public Action<PtyOptions>? ConfigurePtyOptions
+        {
+            get => GetValue(ConfigurePtyOptionsProperty);
+            set => SetValue(ConfigurePtyOptionsProperty, value);
+        }
+
+        private bool _configuringPtyOptions;
+        private bool _suppressAutomaticLaunch;
+
         public void WaitForExit(int ms) => _ptyConnection?.WaitForExit(ms);
 
         protected override void OnDetachedFromLogicalTree(LogicalTreeAttachmentEventArgs e)
         {
             base.OnDetachedFromLogicalTree(e);
+            ClearLaunchInput(ref _nextLaunchInput);
 
             // The remembered top level goes with the tree it belonged to. A re-parented view finds
             // the new one on its next frame.
@@ -94,14 +118,22 @@ namespace Iciclecreek.Terminal
         private async Task SendToPtyAsync(string data, CancellationToken ct = default, IPtyConnection? to = null,
                                           long? session = null)
         {
-            InputSent?.Invoke(this, data);
+            IPtyConnection? ptyConnection;
+            SemaphoreSlim writer;
+            lock (_exitGate)
+            {
+                ptyConnection = to ?? _ptyConnection;
+                session ??= _sessionId;
+                writer = _semaphore;
+            }
 
-            // Capture the connection reference locally to avoid any potential race conditions
-            var ptyConnection = to ?? _ptyConnection;
-            if (ptyConnection == null || string.IsNullOrEmpty(data))
+            // A subscriber can replace the connection. Never redirect this write or wait
+            // behind an obsolete writer after the subscriber has retired its session.
+            InputSent?.Invoke(this, data);
+            if (ptyConnection == null || string.IsNullOrEmpty(data) || session != SessionId)
                 return;
 
-            await _semaphore.WaitAsync(ct).ConfigureAwait(false);
+            await writer.WaitAsync(ct).ConfigureAwait(false);
             try
             {
                 // Re-asked after the wait, not just captured before it.
@@ -115,8 +147,12 @@ namespace Iciclecreek.Terminal
                 // Dropped rather than redirected to the current connection. Input aimed at a process
                 // that is no longer here belongs to nothing: sending it onwards would put half a
                 // command line into whatever replaced it.
-                if (!ReferenceEquals(_ptyConnection, ptyConnection) || (session is { } s && SessionId != s))
-                    return;
+                lock (_exitGate)
+                {
+                    if (_disposed || _processCts?.IsCancellationRequested == true || _processExitHandled != 0 ||
+                        !ReferenceEquals(_ptyConnection, ptyConnection) || _sessionId != session)
+                        return;
+                }
 
                 var bytes = Utf8NoBom.GetBytes(data);
                 await ptyConnection.WriterStream.WriteAsync(bytes, 0, bytes.Length, ct).ConfigureAwait(false);
@@ -128,7 +164,7 @@ namespace Iciclecreek.Terminal
             }
             finally
             {
-                _semaphore.Release();
+                writer.Release();
             }
         }
 
@@ -230,6 +266,7 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public IPtyConnection? DetachConnection()
         {
+            ClearLaunchInput(ref _nextLaunchInput);
             IPtyConnection? connection;
             lock (_exitGate)
             {
@@ -244,6 +281,10 @@ namespace Iciclecreek.Terminal
                 // back finds itself no longer current and kills what it spawned.
                 if (SpawnInFlightIsCurrent)
                 {
+                    // Explicit cancellation during early launch also applies to Loaded,
+                    // including a detach from the final CurrentDirectory notification.
+                    if (_configuringPtyOptions || _launchBeforeLoadedStarted)
+                        _suppressAutomaticLaunch = true;
                     _processCts!.Cancel();
                     _processCts.Dispose();
                     _processCts = null;
@@ -310,15 +351,32 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public async Task LaunchProcess()
         {
-            if (Design.IsDesignMode)
+            if (Design.IsDesignMode || _disposed)
+            {
+                ClearLaunchInput(ref _nextLaunchInput);
                 return;
+            }
 
+            // Never recurse into host configuration or let the outer attempt proceed
+            // with settings that a nested LaunchProcess may have changed.
+            if (_configuringPtyOptions)
+            {
+                _suppressAutomaticLaunch = true;
+                ClearLaunchInput(ref _nextLaunchInput);
+                return;
+            }
+
+            _suppressAutomaticLaunch = false;
+            var initialInput = Interlocked.Exchange(ref _nextLaunchInput, null);
             CleanupProcess();
             _externalConnection = false;   // this view owns what it spawns
 
             // This launch's own source, so the code after the spawn can tell whether it is still the
             // current launch or has been superseded while it was awaited.
             var launchCts = new CancellationTokenSource();
+            var launchToken = launchCts.Token;
+            TaskCompletionSource? readerUp = null;
+            Action<PtyOptions>? configure = null;
 
             try
             {
@@ -334,17 +392,12 @@ namespace Iciclecreek.Terminal
                     processToLaunch = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "cmd.exe" : "bash";
                 }
 
-                // Held in a local as well as raised, because the PTY needs a directory that is definitely not
-                // null and the field is only non-null by way of what SetAndRaise just did to it.
-                var workingDirectory = StartingDirectory ?? Environment.CurrentDirectory;
-                SetAndRaise(CurrentDirectoryProperty, ref _currentDirectory, workingDirectory);
-
                 var options = new PtyOptions
                 {
                     Name = processToLaunch,
                     Cols = _terminal.Cols,
                     Rows = _terminal.Rows,
-                    Cwd = workingDirectory,
+                    Cwd = StartingDirectory ?? Environment.CurrentDirectory,
                     App = processToLaunch,
                     VerbatimCommandLine = VerbatimCommandLine,
                     UseAsyncIo = UseAsyncIo,
@@ -394,11 +447,33 @@ namespace Iciclecreek.Terminal
 
                 // Resumes on the UI thread, so everything below -- the supersession check, installing the
                 // connection, the catch-up resize, starting the reader -- runs exactly where it always did.
+                if (_disposed || !ReferenceEquals(_processCts, launchCts))
+                    return;
+
                 IPtyConnection spawned;
                 _spawningCts = launchCts;
                 try
                 {
-                    spawned = await (SpawnOverride ?? SpawnOnThreadPool)(options, launchCts.Token);
+                    configure = ConfigurePtyOptions;
+                    if (configure != null)
+                    {
+                        _configuringPtyOptions = true;
+                        try { configure(options); }
+                        finally { _configuringPtyOptions = false; }
+
+                        // Host code may have disposed the view, detached or attached a PTY.
+                        if (_disposed || launchToken.IsCancellationRequested || !ReferenceEquals(_processCts, launchCts))
+                            return;
+                        if (_suppressAutomaticLaunch)
+                            throw new InvalidOperationException();
+                    }
+
+                    // Publish only the final directory. A property observer may retire this launch.
+                    SetAndRaise(CurrentDirectoryProperty, ref _currentDirectory, options.Cwd);
+                    if (_disposed || launchToken.IsCancellationRequested || !ReferenceEquals(_processCts, launchCts))
+                        return;
+
+                    spawned = await (SpawnOverride ?? SpawnOnThreadPool)(options, launchToken);
                 }
                 finally
                 {
@@ -426,7 +501,17 @@ namespace Iciclecreek.Terminal
                     return;
                 }
 
-                var spawnedSessionId = InstallConnection(spawned);
+                readerUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                long spawnedSessionId;
+                lock (_exitGate)
+                {
+                    spawnedSessionId = InstallConnection(spawned);
+                    if (initialInput != null)
+                    {
+                        _ = WriteLaunchInputAsync(spawned, spawnedSessionId, initialInput, readerUp.Task, launchToken);
+                        initialInput = null; // the writer owns and clears this snapshot
+                    }
+                }
                 ForgetShellState();
 
                 // The emulator can be re-gridded while the spawn is awaited -- for an early launch the first
@@ -454,9 +539,8 @@ namespace Iciclecreek.Terminal
                 // Measured downstream over the same Porta.Pty layer: starting 24 short-lived shells at once
                 // lost 23 of 24 outputs entirely while reporting a clean exit 0. It never reproduced on an
                 // idle developer machine and was near-total on a contended CI box.
-                var readerUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _readLoopTask = Task.Factory.StartNew(
-                    () => ReadPtyOutputAsync(spawned, spawnedSessionId, _processCts.Token, readerUp),
+                    () => ReadPtyOutputAsync(spawned, spawnedSessionId, launchToken, readerUp),
                     CancellationToken.None,
                     TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
                     TaskScheduler.Default).Unwrap();
@@ -467,19 +551,21 @@ namespace Iciclecreek.Terminal
             }
             catch (Exception ex)
             {
+                readerUp?.TrySetCanceled();
                 // A launch that was superseded mid-spawn has nothing to report to: its cancellation is
                 // the supersession, and a disposed view's emulator is gone.
                 if (_disposed || !ReferenceEquals(_processCts, launchCts))
                     return;
 
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    var oldMax = MaxScrollback;
-                    var oldY = _terminal.Buffer.ViewportY;
-                    _terminal.WriteLine($"Error launching process: {ex.Message}\n");
-                    RaiseMaxScrollbackChanged(oldMax, MaxScrollback);
-                    RaiseViewportYChanged(oldY, _terminal.Buffer.ViewportY);
-                });
+                // Either the callback or the provider could quote sensitive option values.
+                // A failed early configuration must not be bypassed by a retry at Loaded.
+                _suppressAutomaticLaunch = configure != null;
+                var reason = configure == null ? ex.Message : "Configured PTY launch failed.";
+                await Dispatcher.UIThread.InvokeAsync(() => WriteOwnLine($"Error launching process: {reason}\n"));
+            }
+            finally
+            {
+                ClearLaunchInput(ref initialInput);
             }
         }
 
@@ -509,8 +595,7 @@ namespace Iciclecreek.Terminal
         /// and whatever the child writes meanwhile waits in the pty, as it did while the UI thread was busy.
         /// </remarks>
         /// <summary>
-        /// The source of the launch whose spawn is being awaited, from the moment it is handed to the pool
-        /// until it returns. UI thread only.
+        /// The current launch from final host configuration through spawn. UI thread only.
         /// </summary>
         private CancellationTokenSource? _spawningCts;
 
@@ -624,19 +709,7 @@ namespace Iciclecreek.Terminal
             if (!_emulatorReady && !EmulatorReadyElseAwait(sessionId, shellReadyPosted))
                 return false;
 
-            // Snapshot before write so we can tell whether YBase moved (MaxScrollback is
-            // YBase: it grows as output scrolls lines off the top, and drops when the
-            // output erases the scrollback; ScrollToBottom only moves ViewportY).
-            var oldMax = MaxScrollback;
-            var oldY = _terminal.Buffer.ViewportY;
-
-            // Sampled BEFORE the write. Ordering is the subtle part: once _terminal.Write has run
-            // YBase has already advanced, so a view that genuinely WAS at the tail reads as
-            // not-following and the terminal stops following its own output.
-            //
-            // Alternate-buffer apps (vim, htop) position their own cursor and the scroll below is
-            // skipped for them regardless, so they count as following.
-            _followBottom = _isAlternateBuffer || (_autoScroll && _terminal.Buffer.IsAtBottom);
+            int oldMax, newMax, oldY, newY;
 
             // Read once: the two halves below must agree on which path reports this chunk, or a
             // flip in between would report it twice or not at all. Guarded so an unsubscribed
@@ -685,6 +758,9 @@ namespace Iciclecreek.Terminal
                 }
 
                 long lockTaken = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool wasAlternate;
+                long top;
+                (oldMax, oldY, wasAlternate, top) = BeginOutput();
 
                 // Any capture taken before this write describes a buffer that no longer exists
                 // once it lands; bumping FIRST means a capture published from inside the write —
@@ -720,6 +796,10 @@ namespace Iciclecreek.Terminal
                     Interlocked.Add(ref Counters.Bytes, chunk.Length);
                     Interlocked.Increment(ref Counters.Chunks);
                 }
+
+                ApplyOutputScroll(top, wasAlternate);
+                newY = _terminal.Buffer.ViewportY;
+                newMax = MaxScrollback;
 
                 // See _inputStartRow. A change of row means the shell drew something new, so the
                 // recorded input start is stale — but where the prompt ENDS is not known until the
@@ -773,44 +853,16 @@ namespace Iciclecreek.Terminal
                 });
             }
 
-            // Auto-scroll to bottom when new content arrives, but only in normal buffer.
-            // Alternate buffer (used by full-screen apps like vim, htop, asciiquarium)
-            // handles its own cursor positioning and shouldn't be scrolled.
-            if (!_isAlternateBuffer)
+            // A parked view still needs its scrollbar to learn that the buffer grew.
+            if (oldMax != newMax || oldY != newY)
             {
-                if (_followBottom)
+                Dispatcher.UIThread.Post(() =>
                 {
-                    _terminal.Buffer.ScrollToBottom();
-                }
-                else if (!_autoScroll && _terminal.Buffer.ViewportY != oldY)
-                {
-                    // Gating ScrollToBottom is NOT enough to mean "never auto-scrolls", which is what
-                    // this property advertises. The emulator advances ViewportY itself as YBase grows
-                    // whenever the view is sitting at the bottom, so with the scroll merely skipped a
-                    // terminal with auto-scroll off still tracked the tail exactly — measured at
-                    // ViewportY == MaxScrollback after every chunk, indistinguishable from on.
-                    //
-                    // ScrollToBottom only ever mattered for a view that had been scrolled AWAY, which
-                    // is why skipping it looks sufficient and is not. Holding the position here is
-                    // what actually hands the viewport to the host.
-                    _terminal.Buffer.ViewportY = Math.Min(oldY, MaxScrollback);
-                }
-
-                // Read and notified either way: a view parked in the scrollback still needs its
-                // scrollbar to learn that the buffer grew underneath it.
-                var newY = _terminal.Buffer.ViewportY;
-                var newMax = MaxScrollback;
-
-                if (oldMax != newMax || oldY != newY)
-                {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (oldMax != newMax)
-                            RaisePropertyChanged(MaxScrollbackProperty, oldMax, newMax);
-                        if (oldY != newY)
-                            RaisePropertyChanged(ViewportYProperty, oldY, newY);
-                    });
-                }
+                    if (oldMax != newMax)
+                        RaisePropertyChanged(MaxScrollbackProperty, oldMax, newMax);
+                    if (oldY != newY)
+                        RaisePropertyChanged(ViewportYProperty, oldY, newY);
+                });
             }
 
             // Notify IME of cursor position change after terminal processes data
@@ -1464,9 +1516,13 @@ namespace Iciclecreek.Terminal
         {
             lock (_exitGate)
             {
+                if (connection != null)
+                    _semaphore = PendingHandoverBytes.For(connection).Writer;
+                _startupWrite = null;
                 _ptyConnection = connection;
                 Interlocked.Exchange(ref _processExitHandled, 0);
                 _sessionId = connection is null ? 0 : ++_sessionCounter;
+                ClearPointerSession();
 
                 // The outgoing session's loop loses its view with the session. It may be parked in a
                 // read it cannot leave until the process speaks; it must not hold this view meanwhile.
@@ -1483,13 +1539,16 @@ namespace Iciclecreek.Terminal
         /// </summary>
         /// <param name="sessionId">The id of the connection claimed, for stamping the exit event. Read under
         /// the same lock as the claim: taken afterwards it could belong to a connection installed since.</param>
-        private bool TryClaimExit(IPtyConnection connection, out long sessionId)
+        private bool TryClaimExit(IPtyConnection? connection, out long sessionId)
         {
             lock (_exitGate)
             {
                 sessionId = 0;
-                if (!ReferenceEquals(_ptyConnection, connection)) return false;
+                if (_ptyConnection == null || (connection != null && !ReferenceEquals(_ptyConnection, connection)))
+                    return false;
                 if (Interlocked.Exchange(ref _processExitHandled, 1) != 0) return false;
+                // Stop pending input without cancelling the reader that drains the final output.
+                _ = _startupWrite?.CancelAsync();
                 sessionId = _sessionId;
                 return true;
             }
@@ -1542,16 +1601,7 @@ namespace Iciclecreek.Terminal
             // Interlocked ensures only one of (event, EOF path, exception path) prints the message.
             // Claims for the connection that raised it, so a late event from a replaced connection cannot
             // speak for its successor either. A null sender predates this and is treated as the live one.
-            long exitSessionId;
-            if (sender is IPtyConnection origin)
-            {
-                if (!TryClaimExit(origin, out exitSessionId)) return;
-            }
-            else
-            {
-                if (Interlocked.Exchange(ref _processExitHandled, 1) != 0) return;
-                exitSessionId = SessionId;
-            }
+            if (!TryClaimExit(sender as IPtyConnection, out var exitSessionId)) return;
 
             _ = ReportAsync();
 
@@ -1572,6 +1622,10 @@ namespace Iciclecreek.Terminal
 
         private void CleanupProcess()
         {
+            ClearLaunchInput(ref _nextLaunchInput);
+            ClearPreprocessedKeys(sessionEnded: true);
+            _kbSelAnchor = null;
+            _kbSelWholeInput = false;
             _processCts?.Cancel();
             ReleaseImageBitmaps();
 
@@ -1616,6 +1670,9 @@ namespace Iciclecreek.Terminal
                     lock (_terminalLock)
                     {
                         InstallConnection(null);
+                        _semanticPrompt = _inputStartPending = false;
+                        _inputStartRow = _lastOutputRow = -1;
+                        _inputStartCol = 0;
                     }
                 }
             }

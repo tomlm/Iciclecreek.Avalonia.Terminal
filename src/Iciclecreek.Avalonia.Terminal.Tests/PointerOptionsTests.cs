@@ -1,0 +1,531 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.NUnit;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using NUnit.Framework;
+
+namespace Iciclecreek.Terminal.Tests;
+
+[TestFixture]
+public class PointerOptionsTests
+{
+    private const string Track = "\x1b[?1003h\x1b[?1006h";
+    private const KeyModifiers Shift = KeyModifiers.Shift;
+    private const KeyModifiers All = Shift | KeyModifiers.Alt | KeyModifiers.Control;
+
+    [AvaloniaTest]
+    [TestCase("capture")]
+    [TestCase("release")]
+    [TestCase("move")]
+    public void Only_the_selecting_pointer_can_change_a_local_drag(string action)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("hello world" + Track);
+        var other = new Pointer(Pointer.GetNextFreeId(), PointerType.Touch, false);
+        mouse.Press(Shift);
+        mouse.Move(drag: true, x: 26);
+        var start = mouse.Selected;
+        Assert.That(start, Is.Not.Empty);
+        mouse.Press(pointer: other);
+        mouse.View.PointerOptions = new() { MouseReporting = false };
+        switch (action)
+        {
+            case "capture": mouse.LoseCapture(other); break;
+            case "release": mouse.Release(pointer: other); break;
+            case "move": mouse.Move(drag: true, x: 60, pointer: other); break;
+        }
+        Assert.That(mouse.Selected, Is.EqualTo(start));
+        mouse.Move(drag: true, x: 85);
+        mouse.Release();
+        Assert.That(mouse.Selected.Length, Is.GreaterThan(start.Length));
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<0;1;1M\x1b[<0;1;1m"));
+    }
+
+    [AvaloniaTest]
+    public void Another_pointers_capture_loss_cannot_cancel_a_local_link()
+    {
+        using var mouse = new Mouse();
+        mouse.Write("https://example.com " + Track);
+        var other = new Pointer(Pointer.GetNextFreeId(), PointerType.Touch, false);
+        var clicks = 0;
+        mouse.View.UrlClicked += (_, _) => clicks++;
+        mouse.Press(KeyModifiers.Control);
+        mouse.Press(pointer: other);
+        mouse.View.PointerOptions = new() { MouseReporting = false };
+        mouse.LoseCapture(other);
+        mouse.Release(KeyModifiers.Control);
+        Assert.That(clicks, Is.EqualTo(1));
+    }
+
+    [AvaloniaTest]
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Two_pointers_finish_their_own_reports_once(bool disable)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("\x1b[?1000h\x1b[?1006h");
+        var second = new Pointer(Pointer.GetNextFreeId(), PointerType.Touch, false);
+        mouse.Press();
+        mouse.Press(KeyModifiers.Control, pointer: second);
+        if (disable)
+            mouse.View.PointerOptions = new() { MouseReporting = false };
+        else
+            mouse.LoseCapture();
+        mouse.Release();
+        mouse.Release(KeyModifiers.Control, pointer: second);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<0;1;1M\x1b[<16;1;1M\x1b[<0;1;1m\x1b[<16;1;1m"));
+    }
+
+    [AvaloniaTest]
+    public void A_wheel_selector_cannot_forward_the_event_to_a_new_session()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(Track);
+        var next = new PushConnection();
+        try
+        {
+            mouse.View.PointerOptions = new()
+            {
+                ScrollMultiplierSelector = _ => { mouse.View.AttachConnection(next); return 1; }
+            };
+            mouse.Wheel(1);
+            Assert.That(mouse.Sent, Is.Empty);
+            Assert.That(next.WriterStream.Length, Is.Zero);
+        }
+        finally { next.Done(); }
+    }
+
+    [AvaloniaTest]
+    public void Wheel_fractions_and_capture_do_not_transfer_to_a_new_session()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(Track);
+        var next = new PushConnection();
+        try
+        {
+            mouse.Wheel(.75);
+            mouse.Press();
+            mouse.View.AttachConnection(next);
+            mouse.LoseCapture();
+            mouse.Wheel(.25);
+            Assert.That(mouse.Sent, Is.EqualTo("\x1b[<0;1;1M"));
+        }
+        finally { next.Done(); }
+    }
+
+    [AvaloniaTest]
+    public void A_new_session_starts_a_new_click_count()
+    {
+        using var mouse = new Mouse();
+        mouse.View.PointerOptions = new() { ClickRepeatInterval = TimeSpan.FromSeconds(1) };
+        mouse.Write("hello");
+        var next = new PushConnection();
+        try
+        {
+            mouse.Click(100);
+            mouse.View.AttachConnection(next);
+            mouse.Click(200);
+            Assert.That(mouse.Selected, Is.Empty);
+            mouse.Click(300);
+            Assert.That(mouse.Selected, Is.EqualTo("hello"));
+        }
+        finally { next.Done(); }
+    }
+
+    [AvaloniaTest]
+    public void Window_and_control_forward_the_options_before_and_after_realisation()
+    {
+        var options = new TerminalPointerOptions { MouseReporting = false };
+        var window = new TerminalWindow { Process = "", PointerOptions = options }.Realise();
+        try
+        {
+            var view = window.Control().View();
+            Assert.That(view.PointerOptions, Is.SameAs(options));
+            window.PointerOptions = options with { MouseShiftCapture = true };
+            Assert.That(view.PointerOptions, Is.SameAs(window.PointerOptions));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public void Disabling_reporting_keeps_selection_hover_and_wheel_local_even_if_the_app_claimed_Shift()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.Write(Track + "\x1b[>1s");
+        mouse.View.PointerOptions = new() { MouseReporting = false, MouseShiftCapture = true };
+        mouse.Move(Shift);
+        mouse.Press(All);
+        mouse.Move(drag: true, x: 80);
+        mouse.Release();
+        mouse.Wheel(1);
+
+        Assert.That(mouse.View.Terminal.Selection.HasSelection, Is.True);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 3));
+        Assert.That(mouse.Sent, Is.Empty);
+        mouse.View.PointerOptions = new();
+        mouse.Move(Shift);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<39;1;1M"));
+    }
+
+    [AvaloniaTest]
+    public void Host_override_beats_XTSHIFTESCAPE_and_owns_the_drag_after_Shift_is_released()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.Write(Track + "\x1b[>1s");
+        mouse.View.PointerOptions = new() { MouseShiftCapture = false };
+        mouse.Move(Shift);
+        mouse.Press(Shift);
+        mouse.Move(drag: true, x: 80);
+        mouse.Release();
+        mouse.Wheel(1, Shift);
+        Assert.That(mouse.Sent, Is.Empty);
+        Assert.That(mouse.View.Terminal.Selection.HasSelection, Is.True);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 3));
+
+        mouse.Press();
+        mouse.Move(Shift, drag: true);
+        mouse.Release(Shift);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<0;1;1M\x1b[<36;1;1M\x1b[<4;1;1m"));
+    }
+
+    [AvaloniaTest]
+    public void Application_capture_keeps_modifiers_on_hover_press_drag_release_and_wheel()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.View.PointerOptions = new() { MouseShiftCapture = true };
+        mouse.Write(Track + "\x1b[>0s");
+        mouse.Move(All);
+        mouse.Press(All);
+        mouse.Move(All, drag: true);
+        mouse.Release(All);
+        mouse.Wheel(-1, All);
+        Assert.That(mouse.Sent, Is.EqualTo(
+            "\x1b[<63;1;1M\x1b[<28;1;1M\x1b[<60;1;1M\x1b[<28;1;1m\x1b[<93;1;1M"));
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before));
+        Assert.That(mouse.View.Terminal.Selection.HasSelection, Is.False);
+    }
+
+    [AvaloniaTest]
+    [TestCase(RawInputModifiers.None, 0, true)]
+    [TestCase(RawInputModifiers.Control, 16, true)]
+    [TestCase(RawInputModifiers.None, 0, false)]
+    public async Task Capture_loss_after_a_routed_release_respects_the_hosts_decision(
+        RawInputModifiers modifiers, int button, bool consume)
+    {
+        var control = new TerminalControl { Process = "" };
+        var window = TerminalHost.Show(control);
+        var reader = new PushStream();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            var view = control.View();
+            var pty = new RecordingConnection(reader);
+            control.AttachConnection(pty);
+            view.Terminal.Write("echo hello\x1b[?1000h\x1b[?1006h");
+            var arrows = string.Concat(Enumerable.Repeat("\x1b[D", 10));
+            var lostCapture = false;
+            view.PointerCaptureLost += (_, _) => lostCapture = true;
+            control.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+            {
+                if (!consume) return;
+                e.Handled = true;
+                _ = control.SendInputAsync(arrows);
+            }, RoutingStrategies.Tunnel);
+
+            var point = view.TranslatePoint(new Point(view.GutterWidth + 2.5 * view.CharWidth,
+                0.5 * view.CharHeight), window)!.Value;
+            window.MouseDown(point, MouseButton.Left, modifiers);
+            window.MouseUp(point, MouseButton.Left, modifiers);
+            Dispatcher.UIThread.RunJobs();
+            await control.SendInputAsync("|").WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.That(lostCapture, Is.True, "the headless mouse released capture after routing");
+            var report = $"\x1b[<{button};3;1";
+            Assert.That(pty.Written, Is.EqualTo(report + "M" + (consume ? arrows : report + "m") + "|"));
+        }
+        finally { window.Close(); reader.Done(); }
+    }
+
+    [AvaloniaTest]
+    [TestCase(true)]
+    [TestCase(false)]
+    public void An_unrelated_handled_release_does_not_cancel_capture_loss_recovery(bool otherPointer)
+    {
+        using var mouse = new Mouse();
+        mouse.Write(Track);
+        mouse.Press();
+        mouse.UnrelatedRelease(otherPointer);
+        mouse.LoseCapture();
+        mouse.Release();
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<0;1;1M\x1b[<0;1;1m"));
+    }
+
+    [AvaloniaTest]
+    public void Turning_off_reporting_or_losing_capture_finishes_each_reported_press_once()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(Track);
+        mouse.Press();
+        mouse.View.PointerOptions = new() { MouseReporting = false };
+        mouse.Move(drag: true);
+        mouse.Release();
+        mouse.View.PointerOptions = new();
+        mouse.Press();
+        mouse.LoseCapture();
+        mouse.Release();
+        mouse.Move();
+        const string pair = "\x1b[<0;1;1M\x1b[<0;1;1m";
+        Assert.That(mouse.Sent, Is.EqualTo(pair + pair + "\x1b[<35;1;1M"));
+    }
+
+    [AvaloniaTest]
+    public void A_missing_connection_or_tracking_mode_keeps_Shift_local()
+    {
+        using var mouse = new Mouse(connected: false);
+        var before = mouse.FillScrollback();
+        mouse.View.PointerOptions = new() { MouseShiftCapture = true };
+        mouse.Write(Track);
+        mouse.Press(Shift);
+        mouse.Move(drag: true, x: 70);
+        mouse.Release(Shift);
+        mouse.Wheel(1, Shift);
+        Assert.That(mouse.View.Terminal.Selection.HasSelection, Is.True);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 3));
+        mouse.View.AttachConnection(new RecordingConnection());
+        mouse.Write("\x1b[?1003l");
+        mouse.Wheel(1, Shift);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 6));
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
+    [AvaloniaTest]
+    public void Scaled_wheel_fractions_accumulate_separately_for_host_and_application()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.Write(Track);
+        mouse.View.PointerOptions = new() { MouseScrollMultiplier = 2 };
+        mouse.Wheel(.25);
+        mouse.Wheel(.25, Shift);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 1));
+        Assert.That(mouse.Sent, Is.Empty);
+        mouse.Wheel(.25);
+        mouse.Wheel(.25, Shift);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 3));
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<64;1;1M"));
+        mouse.Wheel(.25);
+        mouse.Wheel(-.25);
+        mouse.Wheel(-.25);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<64;1;1M\x1b[<65;1;1M"));
+    }
+
+    [AvaloniaTest]
+    public void Huge_wheel_steps_after_near_whole_fractions_cap_reports_and_reach_both_scroll_limits()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.Write(Track);
+        mouse.View.PointerOptions = new()
+        {
+            ScrollMultiplierSelector = e => Math.Abs(e.Delta.Y) == 1 ? 1e100 : 1
+        };
+
+        // This fraction plus int.MaxValue rounds to 2^31 in double precision.
+        const double fraction = .99999999;
+        mouse.Wheel(fraction);
+        mouse.Wheel(1);
+        var up = string.Concat(Enumerable.Repeat("\x1b[<64;1;1M", 12));
+        Assert.That(mouse.Sent, Is.EqualTo(up));
+        mouse.Wheel(-fraction);
+        mouse.Wheel(-1);
+        var down = string.Concat(Enumerable.Repeat("\x1b[<65;1;1M", 12));
+        Assert.That(mouse.Sent, Is.EqualTo(up + down));
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before));
+
+        // Local scrolling accumulates lines, three per notch.
+        mouse.Wheel(fraction / 3, Shift);
+        mouse.Wheel(1, Shift);
+        Assert.That(mouse.View.ViewportY, Is.Zero);
+        mouse.Wheel(-fraction / 3, Shift);
+        mouse.Wheel(-1, Shift);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(mouse.View.MaxScrollback));
+        Assert.That(mouse.Sent, Is.EqualTo(up + down));
+    }
+
+    [AvaloniaTest]
+    public void Press_only_tracking_falls_back_before_consuming_fractions_and_selector_can_defer()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.Write("\x1b[?9h");
+        mouse.View.PointerOptions = new()
+        {
+            MouseScrollMultiplier = .5,
+            ScrollMultiplierSelector = e => e.KeyModifiers == KeyModifiers.Alt ? 2 : null
+        };
+        mouse.Wheel(.5, KeyModifiers.Alt);
+        mouse.Wheel(1);
+        mouse.Wheel(1);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 6));
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
+    [AvaloniaTest]
+    public void Changing_options_clears_both_remainders_and_zero_consumes_the_wheel()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.Write(Track);
+        mouse.Wheel(.75);
+        mouse.Wheel(.25, Shift);
+        mouse.View.PointerOptions = new() { MouseScrollMultiplier = 0 };
+        mouse.Wheel(1);
+        mouse.Wheel(1, Shift);
+        mouse.View.PointerOptions = new() { ScrollMultiplierSelector = _ => double.NaN };
+        mouse.Wheel(.25);
+        mouse.Wheel(.125, Shift);
+        Assert.That(mouse.Sent, Is.Empty);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before));
+        mouse.Wheel(.75);
+        mouse.Wheel(.25, Shift);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<64;1;1M"));
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 1));
+    }
+
+    [AvaloniaTest]
+    public void A_local_right_click_does_not_leak_a_release_and_reported_buttons_keep_their_identity()
+    {
+        using var mouse = new Mouse();
+        mouse.Write("hello" + Track);
+        mouse.View.Terminal.Selection.SelectAll();
+        mouse.View.PointerOptions = new() { MouseShiftCapture = false };
+        mouse.ButtonClick(MouseButton.Right, Shift);
+        Assert.That(mouse.Sent, Is.Empty);
+        mouse.ButtonClick(MouseButton.Middle);
+        mouse.ButtonClick(MouseButton.Right);
+        Assert.That(mouse.Sent, Is.EqualTo(
+            "\x1b[<1;1;1M\x1b[<1;1;1m\x1b[<2;1;1M\x1b[<2;1;1m"));
+    }
+
+    [AvaloniaTest]
+    public void Zero_interval_uses_Avalonia_click_count_and_custom_timing_can_shorten_or_extend_it()
+    {
+        using var mouse = new Mouse();
+        mouse.Write("hello world");
+        mouse.Click(10, count: 2);
+        Assert.That(mouse.Selected, Is.EqualTo("hello"));
+        mouse.View.PointerOptions = new() { ClickRepeatInterval = TimeSpan.FromMilliseconds(750) };
+        mouse.Click(100, count: 2);
+        Assert.That(mouse.Selected, Is.Empty);
+        mouse.Click(850);
+        Assert.That(mouse.Selected, Is.EqualTo("hello"));
+        mouse.Click(900);
+        Assert.That(mouse.Selected, Is.EqualTo("hello world"));
+        mouse.Click(1651, count: 2);
+        Assert.That(mouse.Selected, Is.Empty);
+        mouse.Click(1700, x: 100);
+        Assert.That(mouse.Selected, Is.Empty);
+    }
+
+    [AvaloniaTest]
+    public void Application_presses_do_not_contribute_to_local_multi_clicks()
+    {
+        using var mouse = new Mouse();
+        mouse.Write("hello world" + Track);
+        mouse.View.PointerOptions = new() { ClickRepeatInterval = TimeSpan.FromSeconds(1) };
+        mouse.Click(100, keys: Shift);
+        mouse.Click(200);
+        mouse.Click(300, keys: Shift);
+        Assert.That(mouse.Selected, Is.Empty);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<0;1;1M\x1b[<0;1;1m"));
+    }
+
+    private sealed class Mouse : IDisposable
+    {
+        private readonly Window _window;
+        private readonly Pointer _pointer = new(Pointer.GetNextFreeId(), PointerType.Mouse, isPrimary: true);
+        public TerminalView View { get; } = new() { Process = "" };
+        public string Sent { get; private set; } = "";
+        public string Selected => View.Terminal.Selection.GetSelectionText().TrimEnd();
+
+        public Mouse(bool connected = true)
+        {
+            _window = TerminalHost.Show(View);
+            _window.UpdateLayout();
+            if (connected)
+                View.AttachConnection(new RecordingConnection());
+            View.Focus();
+            View.InputSent += (_, text) => Sent += text;
+        }
+
+        public void Dispose() => _window.Close();
+
+        public void Write(string text)
+        {
+            View.Terminal.Write(text);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        public int FillScrollback()
+        {
+            Write(string.Concat(Enumerable.Repeat("hello world\r\n", View.Terminal.Rows + 30)));
+            Assert.That(View.ViewportY, Is.GreaterThan(10));
+            return View.ViewportY;
+        }
+
+        public void Click(ulong time, int count = 1, double x = 1, KeyModifiers keys = default)
+        {
+            Press(keys, time, count, x);
+            Release(keys, x);
+        }
+
+        public void Press(KeyModifiers keys = default, ulong time = 0, int count = 1, double x = 1, Pointer? pointer = null) =>
+            View.RaiseEvent(new PointerPressedEventArgs(View, pointer ?? _pointer, View, new Point(x, 1), time,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
+                keys, count));
+
+        public void Release(KeyModifiers keys = default, double x = 1, Pointer? pointer = null) =>
+            View.RaiseEvent(new PointerReleasedEventArgs(View, pointer ?? _pointer, View, new Point(x, 1), 0,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
+                keys, MouseButton.Left));
+
+        public void ButtonClick(MouseButton button, KeyModifiers keys = default)
+        {
+            bool right = button == MouseButton.Right;
+            var pressed = new PointerPointProperties(
+                right ? RawInputModifiers.RightMouseButton : RawInputModifiers.MiddleMouseButton,
+                right ? PointerUpdateKind.RightButtonPressed : PointerUpdateKind.MiddleButtonPressed);
+            var released = new PointerPointProperties(RawInputModifiers.None,
+                right ? PointerUpdateKind.RightButtonReleased : PointerUpdateKind.MiddleButtonReleased);
+            View.RaiseEvent(new PointerPressedEventArgs(View, _pointer, View, new Point(1, 1), 0, pressed, keys));
+            View.RaiseEvent(new PointerReleasedEventArgs(View, _pointer, View, new Point(1, 1), 0, released, keys, button));
+        }
+
+        public void UnrelatedRelease(bool otherPointer)
+        {
+            var pointer = otherPointer ? new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, false) : _pointer;
+            var button = otherPointer ? MouseButton.Left : MouseButton.Right;
+            var kind = otherPointer ? PointerUpdateKind.LeftButtonReleased : PointerUpdateKind.RightButtonReleased;
+            View.RaiseEvent(new PointerReleasedEventArgs(View, pointer, View, new Point(1, 1), 0,
+                new PointerPointProperties(RawInputModifiers.None, kind), KeyModifiers.None, button) { Handled = true });
+        }
+
+        public void LoseCapture(Pointer? pointer = null) => View.RaiseEvent(new PointerCaptureLostEventArgs(View, pointer ?? _pointer));
+
+        public void Move(KeyModifiers keys = default, bool drag = false, double x = 1, Pointer? pointer = null) =>
+            View.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, View, pointer ?? _pointer, View,
+                new Point(x, 1), 0, new PointerPointProperties(drag ? RawInputModifiers.LeftMouseButton :
+                    RawInputModifiers.None, PointerUpdateKind.Other), keys));
+
+        public void Wheel(double delta, KeyModifiers keys = default) =>
+            View.RaiseEvent(new PointerWheelEventArgs(View, _pointer, View, new Point(1, 1), 0,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.Other), keys, new Vector(0, delta)));
+    }
+}

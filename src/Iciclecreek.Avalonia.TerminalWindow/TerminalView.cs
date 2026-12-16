@@ -118,7 +118,7 @@ namespace Iciclecreek.Terminal
         private Cursor? _savedCursor;
         private bool _cursorOverridden;
         private (int Line, int Col)? _lastHoverProbe;
-        private HoveredUrl? _pendingUrlClick;
+        private readonly Dictionary<int, HoveredUrl> _pendingUrlClicks = new();
 
         // The cell the pointer was last over, in viewport rows, so a modifier pressed or released with
         // the pointer still can re-evaluate the hover without waiting for it to move.
@@ -314,7 +314,7 @@ namespace Iciclecreek.Terminal
         }
 
         // Selection state - tracks whether terminal is handling selection vs forwarding mouse to app
-        private bool _isSelecting = false;
+        private int? _selectingPointerId;
         // When non-null, a single left-click has been pressed but the selection hasn't started yet.
         // Selection start is deferred until pointer movement so that a plain click doesn't show a caret.
         private (int Col, int Row)? _pendingSelectionStart = null;
@@ -332,8 +332,7 @@ namespace Iciclecreek.Terminal
         private double _wheelResidual;      // local scrollback path
         private double _wheelResidualApp;   // mouse-reporting path (alt-buffer apps: less, vim, htop)
 
-        // True while the view sits at the tail, which is the only state in which new output should drag
-        // the viewport along. Sampled from the buffer before each write — see AutoScrollToBottomProperty.
+        // Also consulted during a write, when a ring trim would otherwise shift a parked viewport.
         private bool _followBottom = true;
 
         // The buffer OnBufferTrimmed is subscribed to, held so the unsubscribe can name the same instance
@@ -350,6 +349,7 @@ namespace Iciclecreek.Terminal
         // Dispatcher.UIThread.Post beside it is the giveaway), so reading the StyledProperty there would be
         // a cross-thread GetValue. Kept in step by OnPropertyChanged.
         private volatile bool _autoScroll = true;
+        private volatile ScrollToBottomTriggers _scrollToBottomTriggers = ScrollToBottomTriggers.Keystroke;
 
         // Keyboard selection. Both are CARET BOUNDARY ordinals — `row * Cols + col` counting the gaps
         // between cells, not the cells themselves — so Shift+Right from a fresh cursor selects exactly one
@@ -1293,17 +1293,6 @@ namespace Iciclecreek.Terminal
         private volatile bool _outputOnReadTask;
 
         /// <summary>
-        /// When <see langword="true"/> (default), new output drags the viewport along so the terminal keeps
-        /// showing the tail. Scrolling back pauses that until the view returns to the bottom; typing resumes
-        /// it. Set to <see langword="false"/> and the terminal never scrolls itself.
-        /// </summary>
-        /// <remarks>
-        /// Follow state is SAMPLED from the buffer immediately before each write rather than tracked as a
-        /// flag. A flag has to be cleared by every path that can move the viewport, and missing one — the
-        /// scrollbar, a programmatic <see cref="ViewportY"/> set, a resize — is invisible until somebody
-        /// scrolls that exact way. Sampling covers all of them by construction.
-        /// </remarks>
-        /// <summary>
         /// The size of one character cell in device pixels, for a host that knows it better than the font
         /// metrics do. <see langword="null"/> (the default) measures it: the cell's layout size times the
         /// render scaling.
@@ -1326,6 +1315,16 @@ namespace Iciclecreek.Terminal
             set => SetValue(CellPixelSizeProperty, value);
         }
 
+        /// <summary>
+        /// Follow live output and allow <see cref="ScrollToBottomTriggers"/> to resume following
+        /// from scrollback. Enabled by default. Set to false to control the viewport manually.
+        /// </summary>
+        /// <remarks>
+        /// Follow state is SAMPLED from the buffer immediately before each write rather than tracked as a
+        /// flag. A flag has to be cleared by every path that can move the viewport, and missing one — the
+        /// scrollbar, a programmatic <see cref="ViewportY"/> set, a resize — is invisible until somebody
+        /// scrolls that exact way. Sampling covers all of them by construction.
+        /// </remarks>
         public static readonly StyledProperty<bool> AutoScrollToBottomProperty =
             AvaloniaProperty.Register<TerminalView, bool>(
                 nameof(AutoScrollToBottom),
@@ -1336,6 +1335,28 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(AutoScrollToBottomProperty);
             set => SetValue(AutoScrollToBottomProperty, value);
+        }
+
+        /// <summary>
+        /// Which events return a scrolled-back view to the bottom when <see cref="AutoScrollToBottom"/>
+        /// is enabled. Defaults to <see cref="ScrollToBottomTriggers.Keystroke"/>. A view already at
+        /// the bottom continues following output even with <see cref="ScrollToBottomTriggers.None"/>.
+        /// </summary>
+        /// <remarks>
+        /// Set <c>ScrollToBottomTriggers = ScrollToBottomTriggers.Output</c> to stay put on typing
+        /// and return on output, or combine the flags with <c>|</c>. Echo from a process is output.
+        /// Direct writes to the underlying <see cref="Terminal"/> bypass the view's scroll policy.
+        /// The flags leave explicit <see cref="ScrollToBottom"/> and <see cref="FollowTail"/> calls alone.
+        /// </remarks>
+        public static readonly StyledProperty<ScrollToBottomTriggers> ScrollToBottomTriggersProperty =
+            AvaloniaProperty.Register<TerminalView, ScrollToBottomTriggers>(
+                nameof(ScrollToBottomTriggers), defaultValue: ScrollToBottomTriggers.Keystroke);
+
+        /// <inheritdoc cref="ScrollToBottomTriggersProperty"/>
+        public ScrollToBottomTriggers ScrollToBottomTriggers
+        {
+            get => GetValue(ScrollToBottomTriggersProperty);
+            set => SetValue(ScrollToBottomTriggersProperty, value);
         }
 
         /// <summary>
@@ -1362,6 +1383,7 @@ namespace Iciclecreek.Terminal
                 _inputStartCol = _terminal.Buffer.X;
                 _inputStartPending = false;
                 _semanticPrompt = true;
+                _promptGeneration++; // A new prompt may reuse the same row and column.
             }
         }
 
@@ -1393,8 +1415,8 @@ namespace Iciclecreek.Terminal
         /// </summary>
         /// <remarks>
         /// <para>These lines used to scroll to the bottom whenever <see cref="AutoScrollToBottom"/> was on,
-        /// which is not what that property promises: scrolling back pauses the follow until the view returns
-        /// to the tail, and a process exiting is no reason to yank a user who is reading scrollback down to
+        /// which ignored the default pause while reading scrollback. Unless the host opts in
+        /// with <see cref="ScrollToBottomTriggers.Output"/>, a process exiting is no reason to jump to
         /// the end. It is also the most likely moment for it to happen, since a process exiting is exactly
         /// when somebody is scrolled up looking at what it printed.</para>
         /// <para>Sampled BEFORE the write for the same reason the read loop samples there: afterwards
@@ -1406,29 +1428,12 @@ namespace Iciclecreek.Terminal
 
             lock (_terminalLock)
             {
-                oldMax = MaxScrollback;
-                oldY = _terminal.Buffer.ViewportY;
-
-                _followBottom = _isAlternateBuffer || (_autoScroll && _terminal.Buffer.IsAtBottom);
-
+                bool wasAlternate;
+                long top;
+                (oldMax, oldY, wasAlternate, top) = BeginOutput();
                 Interlocked.Increment(ref _liveWriteGeneration);
                 _terminal.WriteLine(text);
-
-                // Alternate-buffer apps position their own cursor and are left alone, as in the read loop.
-                if (!_isAlternateBuffer)
-                {
-                    if (_followBottom)
-                    {
-                        _terminal.Buffer.ScrollToBottom();
-                    }
-                    else if (!_autoScroll && _terminal.Buffer.ViewportY != oldY)
-                    {
-                        // With auto-scroll off the emulator still advances ViewportY itself as YBase grows,
-                        // so the position has to be held rather than merely not scrolled — see the read
-                        // loop, where the same hunk exists for the same reason.
-                        _terminal.Buffer.ViewportY = Math.Min(oldY, MaxScrollback);
-                    }
-                }
+                ApplyOutputScroll(top, wasAlternate);
 
                 newMax = MaxScrollback;
                 newY = _terminal.Buffer.ViewportY;
@@ -1868,6 +1873,9 @@ namespace Iciclecreek.Terminal
 
         protected override void OnInitialized()
         {
+            if (TemplatedParent is TerminalControl owner && Name == "PART_TerminalView")
+                owner.TransferLaunchInput(this);
+
             // Sync terminal options with styled properties
             var options = Options ?? new XT.Options.TerminalOptions();
 
@@ -2766,6 +2774,8 @@ namespace Iciclecreek.Terminal
             // default forever.
             if (change.Property == AutoScrollToBottomProperty)
                 _autoScroll = change.GetNewValue<bool>();
+            if (change.Property == ScrollToBottomTriggersProperty)
+                _scrollToBottomTriggers = change.GetNewValue<ScrollToBottomTriggers>();
 
             // Also before the guard. PublishCellPixelSize does nothing until there is an emulator, and the
             // emulator publishes on its own once it exists, so an early value is picked up then.
@@ -2837,6 +2847,9 @@ namespace Iciclecreek.Terminal
 
             if (change.Property == ProcessProperty || change.Property == LaunchBeforeLoadedProperty)
                 QueueLaunchBeforeLoaded();
+
+            if (change.Property == PointerOptionsProperty)
+                OnPointerOptionsChanged();
 
             // What counts as a link, or when one shows, has changed: drop the current hover rather than
             // leave a highlight the new rules would not have drawn. The next pointer move re-evaluates.
@@ -2989,7 +3002,8 @@ namespace Iciclecreek.Terminal
                 // Re-asked, since anything can have happened while this sat in the queue: a connection
                 // attached, the view disposed, the process cleared. NOT whether Loaded has fired meanwhile
                 // -- if it has, it saw this launch in flight and left the spawn to it.
-                if (_disposed || _ptyConnection != null || string.IsNullOrEmpty(Process))
+                if (_disposed || _suppressAutomaticLaunch || SpawnInFlightIsCurrent ||
+                    _ptyConnection != null || string.IsNullOrEmpty(Process))
                     return;
 
                 _launchBeforeLoadedStarted = true;
@@ -3015,7 +3029,8 @@ namespace Iciclecreek.Terminal
             // An early launch still waiting on its spawn has no connection to show for it yet, so the null
             // check alone would start a second process beside it -- but only one that is still current; see
             // EarlyLaunchIsCurrent for the one that is not.
-            if (_ptyConnection == null && !EarlyLaunchIsCurrent && !SpawnInFlightIsCurrent && !string.IsNullOrEmpty(Process))
+            if (!_suppressAutomaticLaunch && _ptyConnection == null && !EarlyLaunchIsCurrent &&
+                !SpawnInFlightIsCurrent && !string.IsNullOrEmpty(Process))
             {
                 await LaunchProcess();
             }
@@ -3048,8 +3063,7 @@ namespace Iciclecreek.Terminal
             // alive through the dispatcher and go on advancing frames nobody can see.
             _animationTimer.Stop();
 
-            _isSelecting = false;
-            _pendingSelectionStart = null;
+            ClearLocalGestures();
         }
 
         /// <summary>
@@ -3057,7 +3071,11 @@ namespace Iciclecreek.Terminal
         /// Prevents <see cref="OnDetachedFromLogicalTree"/> from killing the PTY process.
         /// Must be paired with <see cref="EndReparent"/> once re-attached.
         /// </summary>
-        public void BeginReparent() => _suppressCleanupOnDetach = true;
+        public void BeginReparent()
+        {
+            ClearLaunchInput(ref _nextLaunchInput);
+            _suppressCleanupOnDetach = true;
+        }
 
         /// <summary>
         /// Call after the view has been re-attached to a new visual tree to restore
@@ -3350,6 +3368,7 @@ namespace Iciclecreek.Terminal
             // produced a Win32 record without ever producing TextInput, so do not let its marker
             // suppress a later IME commit.
             _win32RecordSentForThisStroke = false;
+            _strokeText = default;
 
             // Before any early return: the highlight follows the modifier whether or not a process is
             // attached to send the key to.
@@ -3407,6 +3426,10 @@ namespace Iciclecreek.Terminal
                 return;
             }
 
+            var original = e;
+            if (!PreprocessKey(ref e))
+                return;
+
             try
             {
                 // Zoom and scrollback: the gestures that act on the VIEW rather than on the program's
@@ -3415,7 +3438,7 @@ namespace Iciclecreek.Terminal
                 // view or resizing the text is not a reason to drop what the user picked out.
                 if (shortcuts && TryHandleViewGesture(e))
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
                     return;
                 }
 
@@ -3424,7 +3447,7 @@ namespace Iciclecreek.Terminal
                 // stays with the program unless the host chose ShortcutMode.Desktop below.
                 if (shortcuts && TerminalKeyGestures.SelectAll.Matches(e))
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
                     await SelectInputAsync().ConfigureAwait(false);
                     return;
                 }
@@ -3438,7 +3461,7 @@ namespace Iciclecreek.Terminal
                     // Cmd+C - copy the selection (no-op when nothing is selected, matching macOS)
                     if (e.Key == Key.C)
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
                         if (_terminal.Selection.HasSelection)
                         {
                             // Copy leaves the selection in place, the way every other application does:
@@ -3453,7 +3476,7 @@ namespace Iciclecreek.Terminal
                     // Cmd+V - paste from the clipboard
                     if (e.Key == Key.V)
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
                         await TryClipboardGestureAsync(ClipboardOperation.Paste, () => PasteAsync(PasteSource.Keyboard));
                         return;
                     }
@@ -3478,7 +3501,7 @@ namespace Iciclecreek.Terminal
                         // before it does anything, which is what makes it safe to ask them here instead.
                         if (CanCut)
                         {
-                            e.Handled = true;
+                            ClaimKey(original);
                             await TryClipboardGestureAsync(ClipboardOperation.Cut, CutAsync).ConfigureAwait(false);
                             return;
                         }
@@ -3486,7 +3509,7 @@ namespace Iciclecreek.Terminal
 
                     if (e.Key == Key.A)
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
                         await SelectInputAsync().ConfigureAwait(false);
                         return;
                     }
@@ -3510,12 +3533,12 @@ namespace Iciclecreek.Terminal
                         switch (e.Key)
                         {
                             case Key.A:
-                                e.Handled = true;
+                                ClaimKey(original);
                                 await SelectInputAsync().ConfigureAwait(false);
                                 return;
 
                             case Key.V:
-                                e.Handled = true;
+                                ClaimKey(original);
                                 await TryClipboardGestureAsync(ClipboardOperation.Paste, () => PasteAsync(PasteSource.Keyboard)).ConfigureAwait(false);
                                 return;
 
@@ -3530,7 +3553,7 @@ namespace Iciclecreek.Terminal
                                 // placement meant Ctrl+X cut the line AND handed readline its prefix.
                                 if (CanCut)
                                 {
-                                    e.Handled = true;
+                                    ClaimKey(original);
                                     await TryClipboardGestureAsync(ClipboardOperation.Cut, CutAsync).ConfigureAwait(false);
                                     return;
                                 }
@@ -3545,7 +3568,7 @@ namespace Iciclecreek.Terminal
                             e.Key == Key.V ? 'v' : 'x', XT.Input.KeyModifiers.Control);
                         if (!string.IsNullOrEmpty(literal))
                         {
-                            e.Handled = true;
+                            ClaimKey(original);
                             await SendToPtyAsync(literal).ConfigureAwait(false);
                             return;
                         }
@@ -3557,7 +3580,7 @@ namespace Iciclecreek.Terminal
                 {
                     if (_terminal.Selection.HasSelection)
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
                         // Copy leaves the selection in place, the way every other application does:
                         // copying is not a destructive act, and a selection you can no longer see is one
                         // you cannot copy again, extend, or replace.
@@ -3574,7 +3597,7 @@ namespace Iciclecreek.Terminal
                 {
                     if (_terminal.Selection.HasSelection)
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
                         // Copy leaves the selection in place, the way every other application does:
                         // copying is not a destructive act, and a selection you can no longer see is one
                         // you cannot copy again, extend, or replace.
@@ -3584,12 +3607,10 @@ namespace Iciclecreek.Terminal
                     }
                 }
 
-                // Typing means "put me back at the prompt" — every terminal jumps to the tail on input,
-                // and without it a user who scrolled up types blind. Past the bare modifiers for the same
-                // reason the selection-clear below skips them: pressing Ctrl on its own is not typing.
+                // Pressing a bare modifier is not typing.
                 // Ahead of the selection extension, whose anchor is measured against the viewport, and so
                 // ahead of the keyboard lock too: a locked keystroke still returns the view to the tail.
-                if (!IsModifierKey(e.Key))
+                if (!IsModifierKey(e.Key) && _scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Keystroke))
                     FollowTail();
 
                 // Shift + navigation extends a selection in the buffer rather than sending the modified
@@ -3599,7 +3620,7 @@ namespace Iciclecreek.Terminal
                 // And above the keyboard lock, because it only moves the selection on the view.
                 if (TryExtendKeyboardSelection(e))
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
                     return;
                 }
 
@@ -3617,7 +3638,7 @@ namespace Iciclecreek.Terminal
                     if (!IsModifierKey(e.Key)
                         && ((e.KeyModifiers & KeyModifiers.Meta) == 0 || _terminal.KittyKeyboardActive
                             || IsCommandArrow(e)))
-                        e.Handled = true;
+                        ClaimKey(original);
                     return;
                 }
 
@@ -3670,7 +3691,7 @@ namespace Iciclecreek.Terminal
                 // input - unless the host chose ShortcutMode.Desktop above.
                 if (shortcuts && TerminalKeyGestures.Paste.Matches(e))
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
                     await TryClipboardGestureAsync(ClipboardOperation.Paste, () => PasteAsync(PasteSource.Keyboard));
                     return;
                 }
@@ -3691,7 +3712,7 @@ namespace Iciclecreek.Terminal
                 // reading. Falling through delivers the actual chord.
                 if (IsCommandArrow(e) && !_terminal.KittyKeyboardActive)
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
                     await SendToPtyAsync(e.Key == Key.Left ? "\u001b[H" : "\u001b[F").ConfigureAwait(false);
                     return;
                 }
@@ -3727,7 +3748,7 @@ namespace Iciclecreek.Terminal
                     && !_terminal.KittyKeyboardActive
                     && !_terminal.IsAlternateBufferActive)
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
                     await SendToPtyAsync(e.Key == Key.Left ? "\u001bb" : "\u001bf").ConfigureAwait(false);
                     return;
                 }
@@ -3758,7 +3779,7 @@ namespace Iciclecreek.Terminal
                     var sequence = GenerateWin32InputSequence(e, isKeyDown: true);
                     if (!string.IsNullOrEmpty(sequence))
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
 
                         // Carrying the pending deletion, for the reason given where it is taken: the
                         // selection was consumed several branches above, and an exit that sends the
@@ -3774,8 +3795,8 @@ namespace Iciclecreek.Terminal
 
                         // Noted so the TextInput that may follow knows this keystroke has already
                         // been reported, and does not send the same character a second time.
-                        _win32RecordSentForThisStroke = true;
-                        _win32KeysDown.Add((e.PhysicalKey, e.Key));
+                        _win32RecordSentForThisStroke = _strokes?.ContainsKey(StrokeId(original)) != true;
+                        _win32KeysDown.Add(HeldKey(original, e));
 
                         await SendToPtyAsync(toSend).ConfigureAwait(false);
                         return;
@@ -3795,12 +3816,9 @@ namespace Iciclecreek.Terminal
                 // it belonged to has already been cleared on screen. Handed over rather than taken
                 // first, because this can also decline the key, and a deletion consumed by a call
                 // that declined is one the legacy paths below would then send without.
-                if (await TrySendKittyKeyAsync(e, XT.Input.KittyKeyboardEventType.Press,
+                if (await TrySendKittyKeyAsync(e, original, XT.Input.KittyKeyboardEventType.Press,
                                                _pendingReplaceKeys).ConfigureAwait(false))
-                {
-                    _pendingReplaceKeys = string.Empty;
                     return;
-                }
 
                 // Convert Avalonia key to XTerm key
                 var xtermKey = ConvertAvaloniaKeyToXTermKey(e.Key);
@@ -3814,7 +3832,7 @@ namespace Iciclecreek.Terminal
                     _pendingReplaceKeys = string.Empty;
                     if (erase.Length > 0 && e.Key is Key.Back or Key.Delete)
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
                         await SendToPtyAsync(erase).ConfigureAwait(false);
                         return;
                     }
@@ -3822,7 +3840,7 @@ namespace Iciclecreek.Terminal
                     var sequence = _terminal.GenerateKeyInput(xtermKey.Value, modifiers);
                     if (!string.IsNullOrEmpty(sequence))
                     {
-                        e.Handled = true;
+                        ClaimKey(original);
                         await SendToPtyAsync(sequence).ConfigureAwait(false);
                     }
                     return;
@@ -3834,7 +3852,7 @@ namespace Iciclecreek.Terminal
                 // here as Ctrl+Alt and left as NUL. Whole layouts could not type their own symbols.
                 if (IsAltGrComposed(e, out var altGrChar))
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
 
                     // The character itself, with no modifiers -- because that is what the user typed.
                     // The Ctrl and Alt are an artefact of how the platform spells AltGr, not part of
@@ -3853,7 +3871,7 @@ namespace Iciclecreek.Terminal
                         var sequence = _terminal.GenerateCharInput(keyChar, modifiers);
                         if (!string.IsNullOrEmpty(sequence))
                         {
-                            e.Handled = true;
+                            ClaimKey(original);
                             await SendToPtyAsync(sequence).ConfigureAwait(false);
                         }
                     }
@@ -3864,7 +3882,7 @@ namespace Iciclecreek.Terminal
                 // This is critical for Consolonia where KeySymbol may be empty
                 if (TryGetPrintableChar(e, out var printableChar))
                 {
-                    e.Handled = true;
+                    ClaimKey(original);
                     // One write: the deletion and the character replacing it, in that order.
                     var replaced = _pendingReplaceKeys;
                     _pendingReplaceKeys = string.Empty;
@@ -3907,10 +3925,7 @@ namespace Iciclecreek.Terminal
         /// <see cref="TakeKeyboardSelectionDeletion"/> applies, asked without consuming them.
         /// </summary>
         private bool CanRemoveSelection
-            => _kbSelAnchor is not null
-               && _terminal.Selection.HasSelection
-               && !_terminal.IsAlternateBufferActive
-               && _kbSelAnchor.Value != _kbSelFocus;
+            => HasLiveKeyboardSelection && !_terminal.IsAlternateBufferActive && _kbSelAnchor != _kbSelFocus;
 
         /// <summary>
         /// Whether <see cref="CutAsync"/> will succeed, asked without starting it.
@@ -4074,8 +4089,17 @@ namespace Iciclecreek.Terminal
             // with the next composed text after the unlock, erasing characters nobody selected.
             if (IsKeyboardLocked)
             {
+                _strokeText = default;
                 _win32RecordSentForThisStroke = false;
                 _pendingReplaceKeys = string.Empty;
+                e.Handled = true;
+                return;
+            }
+
+            var (symbol, deferred, suppressEcho) = _strokeText;
+            _strokeText = default;
+            if (suppressEcho && e.Text == symbol)
+            {
                 e.Handled = true;
                 return;
             }
@@ -4092,7 +4116,8 @@ namespace Iciclecreek.Terminal
             //
             // Composed text is sent as records of its own, one per character, which is what the
             // process is reading.
-            if (_terminal.Win32InputMode)
+            var win32 = _terminal.Win32InputMode;
+            if (win32)
             {
                 // Was a record already sent for this keystroke? Then this is the same character
                 // arriving a second way and must be dropped. Nothing sent means nothing produced it
@@ -4105,8 +4130,12 @@ namespace Iciclecreek.Terminal
                 e.Handled = true;
                 if (alreadySent)
                     return;
-                await SendToPtyAsync(Win32TextRecords(e.Text!)).ConfigureAwait(false);
-                return;
+                // A deferred press left selection editing and following to this commit.
+                if (!deferred)
+                {
+                    await SendToPtyAsync(Win32TextRecords(e.Text!)).ConfigureAwait(false);
+                    return;
+                }
             }
 
             // Typing over a selection replaces it; failing that, the selection is simply dropped. The
@@ -4126,7 +4155,9 @@ namespace Iciclecreek.Terminal
                 }
             }
 
-            FollowTail();   // typing returns the view to the prompt
+            // Composed text can arrive without a KeyDown.
+            if (_scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Keystroke))
+                FollowTail();
 
             try
             {
@@ -4139,7 +4170,7 @@ namespace Iciclecreek.Terminal
                 // while still marked unhandled. Found by review of that other site and fixed here
                 // too rather than left as its twin.
                 e.Handled = true;
-                await SendToPtyAsync(replaceKeys + e.Text).ConfigureAwait(false);
+                await SendToPtyAsync(replaceKeys + (win32 ? Win32TextRecords(e.Text!) : e.Text)).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -4173,8 +4204,7 @@ namespace Iciclecreek.Terminal
 
                     // And any drag in flight. The pointer is still down, but what it was dragging
                     // over is gone.
-                    _isSelecting = false;
-                    _pendingSelectionStart = null;
+                    ClearLocalGestures();
                     _lastReportedMotion = null;
 
                     RaisePropertyChanged(IsAlternateBufferProperty, oldValue, _isAlternateBuffer);
@@ -4222,7 +4252,8 @@ namespace Iciclecreek.Terminal
             await SendToPtyAsync(e.Data).ConfigureAwait(false);
         }
 
-        private readonly SemaphoreSlim _semaphore = new SemaphoreSlim(1, 1);
+        // Changes with the connection under _exitGate. Always release the gate acquired.
+        private SemaphoreSlim _semaphore = new(1, 1);
 
         /// <summary>
         /// The keys currently held down, so a second key-down for one of them can be reported as a

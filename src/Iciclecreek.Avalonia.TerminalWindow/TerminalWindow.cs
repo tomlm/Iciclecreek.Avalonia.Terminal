@@ -88,6 +88,10 @@ namespace Iciclecreek.Terminal
                 nameof(ShowCaretOnClick),
                 defaultValue: false);
 
+        /// <inheritdoc cref="TerminalView.ConfigurePtyOptionsProperty"/>
+        public static readonly StyledProperty<Action<Porta.Pty.PtyOptions>?> ConfigurePtyOptionsProperty =
+            AvaloniaProperty.Register<TerminalWindow, Action<Porta.Pty.PtyOptions>?>(nameof(ConfigurePtyOptions));
+
         /// <inheritdoc cref="TerminalView.VerbatimCommandLineProperty"/>
         public static readonly StyledProperty<bool> VerbatimCommandLineProperty =
             AvaloniaProperty.Register<TerminalWindow, bool>(
@@ -354,6 +358,29 @@ namespace Iciclecreek.Terminal
             set => SetValue(ClearSelectionOnTypingProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.KeyPreprocessorProperty"/>
+        public static readonly StyledProperty<Func<TerminalKey, TerminalKey?>?> KeyPreprocessorProperty =
+            AvaloniaProperty.Register<TerminalWindow, Func<TerminalKey, TerminalKey?>?>(nameof(KeyPreprocessor));
+
+        /// <inheritdoc cref="KeyPreprocessorProperty"/>
+        public Func<TerminalKey, TerminalKey?>? KeyPreprocessor
+        {
+            get => GetValue(KeyPreprocessorProperty);
+            set => SetValue(KeyPreprocessorProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.PointerOptionsProperty"/>
+        public static readonly StyledProperty<TerminalPointerOptions> PointerOptionsProperty =
+            AvaloniaProperty.Register<TerminalWindow, TerminalPointerOptions>(
+                nameof(PointerOptions), new TerminalPointerOptions(), validate: value => value != null);
+
+        /// <inheritdoc cref="TerminalView.PointerOptionsProperty"/>
+        public TerminalPointerOptions PointerOptions
+        {
+            get => GetValue(PointerOptionsProperty);
+            set => SetValue(PointerOptionsProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.LinkClickModifiersProperty"/>
         public static readonly StyledProperty<KeyModifiers> LinkClickModifiersProperty =
             AvaloniaProperty.Register<TerminalWindow, KeyModifiers>(
@@ -570,11 +597,30 @@ namespace Iciclecreek.Terminal
             set => SetValue(AutoScrollToBottomProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.ScrollToBottomTriggersProperty"/>
+        public static readonly StyledProperty<ScrollToBottomTriggers> ScrollToBottomTriggersProperty =
+            AvaloniaProperty.Register<TerminalWindow, ScrollToBottomTriggers>(
+                nameof(ScrollToBottomTriggers), defaultValue: ScrollToBottomTriggers.Keystroke);
+
+        /// <inheritdoc cref="ScrollToBottomTriggersProperty"/>
+        public ScrollToBottomTriggers ScrollToBottomTriggers
+        {
+            get => GetValue(ScrollToBottomTriggersProperty);
+            set => SetValue(ScrollToBottomTriggersProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.IsFollowingTail"/>
         public bool IsFollowingTail => _terminalControl?.IsFollowingTail ?? true;
 
         /// <inheritdoc cref="TerminalView.FollowTail"/>
         public void FollowTail() => _terminalControl?.FollowTail();
+
+        /// <inheritdoc cref="TerminalView.ConfigurePtyOptionsProperty"/>
+        public Action<Porta.Pty.PtyOptions>? ConfigurePtyOptions
+        {
+            get => GetValue(ConfigurePtyOptionsProperty);
+            set => SetValue(ConfigurePtyOptionsProperty, value);
+        }
 
         /// <inheritdoc cref="TerminalView.VerbatimCommandLineProperty"/>
         public bool VerbatimCommandLine
@@ -796,6 +842,9 @@ namespace Iciclecreek.Terminal
         /// <inheritdoc cref="TerminalControl.PasteAsync"/>
         public Task PasteAsync() => _terminalControl?.PasteAsync() ?? Task.CompletedTask;
 
+        /// <inheritdoc cref="TerminalView.SetNextLaunchInput"/>
+        public void SetNextLaunchInput(ReadOnlySpan<byte> bytes) => EnsureTerminalControl().SetNextLaunchInput(bytes);
+
         /// <inheritdoc cref="TerminalView.AttachConnection"/>
         public void AttachConnection(Porta.Pty.IPtyConnection connection)
         {
@@ -1010,12 +1059,16 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.DrawBlockGlyphsProperty, this.GetObservable(DrawBlockGlyphsProperty));
             _terminalControl.Bind(TerminalControl.ShortcutModeProperty, this.GetObservable(ShortcutModeProperty));
             _terminalControl.Bind(TerminalControl.ClearSelectionOnTypingProperty, this.GetObservable(ClearSelectionOnTypingProperty));
+            _terminalControl.Bind(TerminalControl.KeyPreprocessorProperty, this.GetObservable(KeyPreprocessorProperty));
+            _terminalControl.Bind(TerminalControl.PointerOptionsProperty, this.GetObservable(PointerOptionsProperty));
             _terminalControl.Bind(TerminalControl.LinkClickModifiersProperty, this.GetObservable(LinkClickModifiersProperty));
             _terminalControl.Bind(TerminalControl.LinkHighlightRequiresModifierProperty, this.GetObservable(LinkHighlightRequiresModifierProperty));
             _terminalControl.Bind(TerminalControl.DetectUrlsProperty, this.GetObservable(DetectUrlsProperty));
             _terminalControl.Bind(TerminalControl.SuppressCursorProperty, this.GetObservable(SuppressCursorProperty));
             _terminalControl.Bind(TerminalControl.OutputReceivedOnReadTaskProperty, this.GetObservable(OutputReceivedOnReadTaskProperty));
             _terminalControl.Bind(TerminalControl.AutoScrollToBottomProperty, this.GetObservable(AutoScrollToBottomProperty));
+            _terminalControl.Bind(TerminalControl.ScrollToBottomTriggersProperty, this.GetObservable(ScrollToBottomTriggersProperty));
+            _terminalControl.Bind(TerminalControl.ConfigurePtyOptionsProperty, this.GetObservable(ConfigurePtyOptionsProperty));
             _terminalControl.Bind(TerminalControl.VerbatimCommandLineProperty, this.GetObservable(VerbatimCommandLineProperty));
             _terminalControl.Bind(TerminalControl.UseAsyncIoProperty, this.GetObservable(UseAsyncIoProperty));
             _terminalControl.Bind(TerminalControl.LaunchBeforeLoadedProperty, this.GetObservable(LaunchBeforeLoadedProperty));
