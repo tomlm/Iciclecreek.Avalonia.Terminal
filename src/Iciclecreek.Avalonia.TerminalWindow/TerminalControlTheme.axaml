@@ -87,6 +87,7 @@
                                        UseAsyncIo="{TemplateBinding UseAsyncIo}"
                                        LaunchBeforeLoaded="{TemplateBinding LaunchBeforeLoaded}"
                                        EnvironmentVariables="{TemplateBinding EnvironmentVariables}"
+                                       InheritEnvironment="{TemplateBinding InheritEnvironment}"
                                        Options="{TemplateBinding Options}"
                                        GutterWidth="{TemplateBinding GutterWidth}"
                                        GutterPromptBrush="{TemplateBinding GutterPromptBrush}"

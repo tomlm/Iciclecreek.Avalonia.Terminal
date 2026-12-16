@@ -1428,27 +1428,6 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
-        /// Extra environment variables for the launched process. Null (default) launches it with the host's
-        /// environment unchanged.
-        /// </summary>
-        /// <remarks>
-        /// <para>These are MERGED into the environment the child would otherwise inherit, not substituted for
-        /// it — measured on both platforms: setting one variable took the child's environment from 88 entries
-        /// to 89 on Windows and 31 to 32 on Linux, with the inherited ones, including <c>PATH</c>, still
-        /// present. So a caller can add or override a single variable without having to reconstruct an entire
-        /// environment, which would be the easy way to launch a shell that cannot find anything.</para>
-        /// <para>Named <c>EnvironmentVariables</c> rather than <c>Environment</c>, which is what the PTY layer
-        /// calls it, for one concrete reason: a property called <c>Environment</c> shadows
-        /// <see cref="System.Environment"/> for every subclass, so anyone deriving from this control and
-        /// writing <c>Environment.GetEnvironmentVariable(...)</c> would get a compile error rather than the
-        /// framework. <c>ProcessStartInfo.EnvironmentVariables</c> is the established .NET name for exactly
-        /// this concept.</para>
-        /// <para><c>TERM</c> and <c>COLORTERM</c> are supplied automatically (as <c>xterm-256color</c> and
-        /// <c>truecolor</c>) when this dictionary does not carry them, because nothing else does — the PTY
-        /// layer sets neither, and on Windows there is none in the environment to inherit. Put either in
-        /// here to override it.</para>
-        /// </remarks>
-        /// <summary>
         /// The <c>TERM</c> given to a launched process when the caller supplies none.
         /// </summary>
         /// <remarks>
@@ -1472,6 +1451,33 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public const string DefaultColorTerm = "truecolor";
 
+        /// <summary>
+        /// Extra environment variables for the launched process. Null (default) launches it with the host's
+        /// environment unchanged.
+        /// </summary>
+        /// <remarks>
+        /// <para>These are MERGED into the environment the child would otherwise inherit, not substituted for
+        /// it — measured on both platforms: setting one variable took the child's environment from 88 entries
+        /// to 89 on Windows and 31 to 32 on Linux, with the inherited ones, including <c>PATH</c>, still
+        /// present. So a caller can add or override a single variable without having to reconstruct an entire
+        /// environment, which would be the easy way to launch a shell that cannot find anything.</para>
+        /// <para>Because they are merged, an empty value REMOVES the variable rather than setting it empty, on
+        /// every platform. On macOS and Linux that is a change: before this library moved to Porta.Pty 2.2.5
+        /// (tomlm/Porta.Pty#44), a variable the host process inherited at start-up kept its inherited value,
+        /// and only variables the merge itself supplied were removed. A host that needs a variable set but
+        /// empty, or wants to decide the whole environment itself, sets <see cref="InheritEnvironment"/> to
+        /// <see langword="false"/>, and this dictionary then becomes the child's complete environment.</para>
+        /// <para>Named <c>EnvironmentVariables</c> rather than <c>Environment</c>, which is what the PTY layer
+        /// calls it, for one concrete reason: a property called <c>Environment</c> shadows
+        /// <see cref="System.Environment"/> for every subclass, so anyone deriving from this control and
+        /// writing <c>Environment.GetEnvironmentVariable(...)</c> would get a compile error rather than the
+        /// framework. <c>ProcessStartInfo.EnvironmentVariables</c> is the established .NET name for exactly
+        /// this concept.</para>
+        /// <para><c>TERM</c> and <c>COLORTERM</c> are supplied automatically (as <c>xterm-256color</c> and
+        /// <c>truecolor</c>) when this dictionary does not carry them, because nothing else does — the PTY
+        /// layer sets neither, and on Windows there is none in the environment to inherit. Put either in
+        /// here to override it.</para>
+        /// </remarks>
         public static readonly StyledProperty<IDictionary<string, string>?> EnvironmentVariablesProperty =
             AvaloniaProperty.Register<TerminalView, IDictionary<string, string>?>(
                 nameof(EnvironmentVariables),
@@ -1482,6 +1488,45 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(EnvironmentVariablesProperty);
             set => SetValue(EnvironmentVariablesProperty, value);
+        }
+
+        /// <summary>
+        /// <see langword="true"/> (default) to start the launched process from the host's environment with
+        /// <see cref="EnvironmentVariables"/> merged on top. <see langword="false"/> to give it exactly
+        /// <see cref="EnvironmentVariables"/> and nothing inherited. Read at launch.
+        /// </summary>
+        /// <remarks>
+        /// <para>Named after the <c>PtyOptions</c> member it sets, and does nothing more than set it.</para>
+        /// <para>What it is for: a host that already holds the environment its shells should get — a login
+        /// environment it captured, say — and needs it used as given. A merge cannot do that, because in a
+        /// merge an empty value removes the variable (see <see cref="EnvironmentVariables"/>), so a variable
+        /// the user exported as empty (<c>FOO=</c>) would arrive unset. With this off, an empty value sets the
+        /// variable to the empty string, as a shell's own <c>export FOO=</c> would.</para>
+        /// <para>With this off the dictionary is the WHOLE environment, so it has to carry everything the
+        /// program needs to run: <c>PATH</c> at the least, and on Windows <c>SystemRoot</c> as well, without
+        /// which much of Windows cannot load. A null dictionary means an environment with only the two
+        /// variables below in it.</para>
+        /// <para><c>TERM</c> and <c>COLORTERM</c> are still supplied when the dictionary does not carry them,
+        /// exactly as when inheriting: they describe this terminal, not the host, and an environment captured
+        /// from outside a terminal (an app launched from the desktop) has no <c>TERM</c> to pass on. Put either
+        /// in the dictionary to override it.</para>
+        /// <para>The same on Windows: the PTY layer builds the child's environment block from the dictionary as
+        /// given, so an empty value is present in it, set and empty. Programs differ in what they make of an
+        /// empty variable there — <c>cmd.exe</c>'s <c>%FOO%</c> expansion treats one like an undefined
+        /// variable, while <c>set</c> lists it — but that is the program's reading, not something this
+        /// terminal decides.</para>
+        /// <para>On by default, so a launch is exactly what it was before this property existed.</para>
+        /// </remarks>
+        public static readonly StyledProperty<bool> InheritEnvironmentProperty =
+            AvaloniaProperty.Register<TerminalView, bool>(
+                nameof(InheritEnvironment),
+                defaultValue: true);
+
+        /// <inheritdoc cref="InheritEnvironmentProperty"/>
+        public bool InheritEnvironment
+        {
+            get => GetValue(InheritEnvironmentProperty);
+            set => SetValue(InheritEnvironmentProperty, value);
         }
 
         /// <summary>The emulator options this view reads. See the property for the identity rules.</summary>
