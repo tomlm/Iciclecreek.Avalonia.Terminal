@@ -108,6 +108,12 @@ namespace Iciclecreek.Terminal
                 nameof(EnvironmentVariables),
                 defaultValue: null);
 
+        /// <inheritdoc cref="TerminalView.InheritEnvironmentProperty"/>
+        public static readonly StyledProperty<bool> InheritEnvironmentProperty =
+            AvaloniaProperty.Register<TerminalWindow, bool>(
+                nameof(InheritEnvironment),
+                defaultValue: true);
+
         public static readonly StyledProperty<TextDecorationLocation?> TextDecorationsProperty =
             AvaloniaProperty.Register<TerminalWindow, TextDecorationLocation?>(
                 nameof(TextDecorations),
@@ -118,6 +124,18 @@ namespace Iciclecreek.Terminal
             AvaloniaProperty.Register<TerminalWindow, bool>(
                 nameof(Ligatures),
                 defaultValue: false);
+
+        /// <inheritdoc cref="TerminalView.CellWidthAdjustmentProperty"/>
+        public static readonly StyledProperty<CellSizeAdjustment> CellWidthAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalWindow, CellSizeAdjustment>(
+                nameof(CellWidthAdjustment),
+                defaultValue: CellSizeAdjustment.None);
+
+        /// <inheritdoc cref="TerminalView.CellHeightAdjustmentProperty"/>
+        public static readonly StyledProperty<CellSizeAdjustment> CellHeightAdjustmentProperty =
+            AvaloniaProperty.Register<TerminalWindow, CellSizeAdjustment>(
+                nameof(CellHeightAdjustment),
+                defaultValue: CellSizeAdjustment.None);
 
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
         public static readonly StyledProperty<double> FaintOpacityProperty =
@@ -563,6 +581,13 @@ namespace Iciclecreek.Terminal
             set => SetValue(EnvironmentVariablesProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.InheritEnvironmentProperty"/>
+        public bool InheritEnvironment
+        {
+            get => GetValue(InheritEnvironmentProperty);
+            set => SetValue(InheritEnvironmentProperty, value);
+        }
+
         /// <summary>
         /// Gets the underlying <see cref="XTerm.Terminal"/> instance.
         /// </summary>
@@ -610,6 +635,20 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(LigaturesProperty);
             set => SetValue(LigaturesProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.CellWidthAdjustmentProperty"/>
+        public CellSizeAdjustment CellWidthAdjustment
+        {
+            get => GetValue(CellWidthAdjustmentProperty);
+            set => SetValue(CellWidthAdjustmentProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.CellHeightAdjustmentProperty"/>
+        public CellSizeAdjustment CellHeightAdjustment
+        {
+            get => GetValue(CellHeightAdjustmentProperty);
+            set => SetValue(CellHeightAdjustmentProperty, value);
         }
 
         /// <inheritdoc cref="TerminalView.FaintOpacityProperty"/>
@@ -904,6 +943,8 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.FontSizeProperty, this.GetObservable(FontSizeProperty));
             _terminalControl.Bind(TerminalControl.FontStyleProperty, this.GetObservable(FontStyleProperty));
             _terminalControl.Bind(TerminalControl.FontWeightProperty, this.GetObservable(FontWeightProperty));
+            _terminalControl.Bind(TerminalControl.CellWidthAdjustmentProperty, this.GetObservable(CellWidthAdjustmentProperty));
+            _terminalControl.Bind(TerminalControl.CellHeightAdjustmentProperty, this.GetObservable(CellHeightAdjustmentProperty));
             _terminalControl.Bind(TemplatedControl.ForegroundProperty, this.GetObservable(ForegroundProperty));
             _terminalControl.Bind(TemplatedControl.BackgroundProperty, this.GetObservable(BackgroundProperty));
             _terminalControl.Bind(TerminalControl.SelectionBrushProperty, this.GetObservable(SelectionBrushProperty));
@@ -933,6 +974,7 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.UseAsyncIoProperty, this.GetObservable(UseAsyncIoProperty));
             _terminalControl.Bind(TerminalControl.LaunchBeforeLoadedProperty, this.GetObservable(LaunchBeforeLoadedProperty));
             _terminalControl.Bind(TerminalControl.EnvironmentVariablesProperty, this.GetObservable(EnvironmentVariablesProperty));
+            _terminalControl.Bind(TerminalControl.InheritEnvironmentProperty, this.GetObservable(InheritEnvironmentProperty));
             _terminalControl.Bind(TerminalControl.TextDecorationsProperty, this.GetObservable(TextDecorationsProperty));
             _terminalControl.Bind(TerminalControl.CursorColorProperty, this.GetObservable(CursorColorProperty));
             _terminalControl.Bind(TerminalControl.BoldColorProperty, this.GetObservable(BoldColorProperty));

@@ -9,14 +9,16 @@ namespace Iciclecreek.Avalonia.Terminal
     public static class BufferCellExtensions
     {
 
+        /// <summary>
+        /// Bold picks the bold face; faint (SGR 2) does not pick a face at all.
+        /// </summary>
+        /// <remarks>
+        /// Faint is drawn in the regular (or, with bold, the bold) face and dimmed by the faint
+        /// opacity alone, as Ghostty does. It used to ask for Thin as well, which with a font that
+        /// ships a real Thin face drew faint text both hairline and translucent.
+        /// </remarks>
         public static FontWeight GetFontWeight(this BufferCell cell)
-        {
-            if (cell.Attributes.IsBold())
-                return FontWeight.Bold;
-            if (cell.Attributes.IsDim())
-                return FontWeight.Thin;
-            return FontWeight.Normal;
-        }
+            => cell.Attributes.IsBold() ? FontWeight.Bold : FontWeight.Normal;
 
         public static FontStyle GetFontStyle(this BufferCell cell)
         {
