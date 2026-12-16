@@ -30,8 +30,5 @@ public static class TestAppBuilder
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<Application>()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions())
-            // Registered, never made the default: FontFeatureTests needs a real face with
-            // off-by-default OpenType features, and the headless stand-in font has none.
-            .WithInterFont()
             .AfterSetup(builder => builder.Instance?.Styles.Add(new FluentTheme()));
 }

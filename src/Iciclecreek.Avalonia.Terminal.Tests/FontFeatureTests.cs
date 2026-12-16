@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Avalonia.Controls;
+using Avalonia.Fonts.Inter;
 using Avalonia.Headless.NUnit;
 using Avalonia.Media;
 using NUnit.Framework;
@@ -44,6 +45,24 @@ public class FontFeatureTests
             ? "(none)"
             : new string(Enumerable.Range(0, alphabet.Length).Where(i => alphabet[i]).Select(i => (char)i).ToArray());
 
+    /// <summary>
+    /// Registers Inter for one test and takes it away again. A font collection is global state under
+    /// PerAssembly isolation, so a test that adds one removes it, as FaintWeightTests does with this
+    /// same collection -- which is also why Inter is not registered once for the whole run: the first
+    /// of those tests to finish would take it away from every test after it.
+    /// </summary>
+    private static IDisposable InterRegistered()
+    {
+        var collection = new InterFontCollection();
+        FontManager.Current.AddFontCollection(collection);
+        return new Unregister(collection.Key);
+    }
+
+    private sealed class Unregister(Uri key) : IDisposable
+    {
+        public void Dispose() => FontManager.Current.RemoveFontCollection(key);
+    }
+
     [SetUp]
     [TearDown]
     public void ForgetProbes()
@@ -62,6 +81,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void Dlig_makes_the_probe_name_characters_the_defaults_do_not()
     {
+        using var inter = InterRegistered();
         var off = LigatureProbe.Probe(InterFace, new[] { F("-calt"), F("-liga") });
         var dlig = LigatureProbe.Probe(InterFace, new[] { F("dlig"), F("-calt"), F("-liga") });
 
@@ -78,6 +98,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void A_feature_that_changes_a_character_alone_names_it()
     {
+        using var inter = InterRegistered();
         var plain = LigatureProbe.Probe(InterFace, null);
         var zero = LigatureProbe.Probe(InterFace, new[] { F("zero") });
 
@@ -94,6 +115,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void A_stylistic_set_names_the_characters_it_swaps()
     {
+        using var inter = InterRegistered();
         var plain = LigatureProbe.Probe(InterFace, null);
         var ss01 = LigatureProbe.Probe(InterFace, new[] { F("ss01") });
 
@@ -113,6 +135,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void Each_feature_set_is_probed_and_cached_separately()
     {
+        using var inter = InterRegistered();
         var calls = new List<string>();
         var alphabet = new bool['~' + 1];
         alphabet['!'] = true;
@@ -256,6 +279,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void A_requested_feature_is_drawn()
     {
+        using var inter = InterRegistered();
         var plainZero = PlainGlyph('0');
 
         var view = new TerminalView { Process = "", FontFamily = Inter, FontFeatures = new FontFeatureCollection { F("zero") } };
@@ -299,6 +323,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void A_ranged_feature_reaches_the_characters_in_its_range()
     {
+        using var inter = InterRegistered();
         var view = new TerminalView { Process = "", FontFamily = Inter, FontFeatures = new FontFeatureCollection { F("zero[4:]") } };
         var window = new Window { Width = 400, Height = 300, Content = view };
         try
@@ -325,6 +350,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void The_block_cursor_redraws_its_character_with_the_features()
     {
+        using var inter = InterRegistered();
         var view = new TerminalView
         {
             Process = "", FontFamily = Inter, FontFeatures = new FontFeatureCollection { F("zero") },
@@ -364,6 +390,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void A_fallback_glyph_is_resolved_under_the_features()
     {
+        using var inter = InterRegistered();
         var plain = PlainGlyph('0');
 
         Assert.That(TerminalView.ShapedGlyph(InterFace, '0', new[] { F("zero") }, plain), Is.EqualTo(SlashedZero()));
@@ -374,6 +401,7 @@ public class FontFeatureTests
     [AvaloniaTest]
     public void Without_the_feature_the_plain_glyph_is_drawn()
     {
+        using var inter = InterRegistered();
         var plainZero = PlainGlyph('0');
 
         var view = new TerminalView { Process = "", FontFamily = Inter };
