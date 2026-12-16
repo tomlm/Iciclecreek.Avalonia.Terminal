@@ -97,7 +97,7 @@ public class LigatureTests
         var alphabet = new bool['~' + 1];
         alphabet['-'] = alphabet['>'] = true;
 
-        LigatureProbe.ProbeOverride = _ => { gate.Wait(TimeSpan.FromSeconds(10)); return alphabet; };
+        LigatureProbe.ProbeOverride = (_, _) => { gate.Wait(TimeSpan.FromSeconds(10)); return alphabet; };
         LigatureProbe.ResetForTests();
         try
         {

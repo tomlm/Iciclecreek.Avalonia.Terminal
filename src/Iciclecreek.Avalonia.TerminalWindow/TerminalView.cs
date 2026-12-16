@@ -887,6 +887,38 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
+        /// OpenType features to apply wherever text is shaped -- <c>dlig</c>, <c>ss01</c>,
+        /// <c>zero</c>, <c>cv05=2</c>, or <c>-kern</c> to turn one off. Null (the default) leaves the
+        /// font's own defaults.
+        /// </summary>
+        /// <remarks>
+        /// <para>The way to turn ON what a font keeps off by default: discretionary ligatures,
+        /// stylistic sets, a slashed zero. <see cref="Ligatures"/> still has the last word on
+        /// <c>calt</c> and <c>liga</c> -- off, it turns both off whatever this list says about them,
+        /// so one switch keeps meaning "no ligatures".</para>
+        /// <para>Honoured on the fast path's terms: a run is drawn per cell, unshaped, unless the font
+        /// would draw some character of it differently with these features -- the same probe
+        /// <see cref="Ligatures"/> uses, run with this list. Only printable ASCII is probed, so a
+        /// feature that only changes other characters reaches them only in runs that are shaped
+        /// anyway. A feature limited to a range (<c>zero[4:]</c>) cannot be probed, so it shapes every
+        /// run; its range counts from the start of each run, which is wherever the line's styling
+        /// changes.</para>
+        /// <para>Live: assigning a new collection drops the cached runs and probes again. A change
+        /// made inside the collection already assigned is not observed -- assign a new one.</para>
+        /// </remarks>
+        public static readonly StyledProperty<FontFeatureCollection?> FontFeaturesProperty =
+            AvaloniaProperty.Register<TerminalView, FontFeatureCollection?>(
+                nameof(FontFeatures),
+                defaultValue: null);
+
+        /// <inheritdoc cref="FontFeaturesProperty"/>
+        public FontFeatureCollection? FontFeatures
+        {
+            get => GetValue(FontFeaturesProperty);
+            set => SetValue(FontFeaturesProperty, value);
+        }
+
+        /// <summary>
         /// How much of a faint (SGR 2) cell's foreground survives, from 0 (invisible) to 1 (not dimmed).
         /// Defaults to 0.4, which is what this control has always drawn.
         /// </summary>
@@ -911,7 +943,7 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
-        /// Turns the font's ligatures off for one piece of text, when the switch says so.
+        /// Applies the ligature switch and <see cref="FontFeatures"/> to one piece of text.
         /// </summary>
         /// <remarks>
         /// <para>Only needed on the FormattedText path. Avalonia shapes that text, so ligatures
@@ -922,30 +954,90 @@ namespace Iciclecreek.Terminal
         /// use contextual alternates, and a text face that reached a terminal might use real
         /// ligature substitution.</para>
         /// </remarks>
-        private void ApplyLigatureSetting(FormattedText text)
+        private void ApplyFontFeatures(FormattedText text)
         {
-            if (!Ligatures)
-                text.SetFontFeatures(LigaturesOff);
+            if (_shaping.Features is { } features)
+                text.SetFontFeatures(features);
         }
 
-        /// <summary>Built once: a collection per run per frame would be an allocation for nothing.</summary>
-        private static readonly FontFeatureCollection LigaturesOff = new()
-        {
-            new FontFeature { Tag = "calt", Value = 0 },
-            new FontFeature { Tag = "liga", Value = 0 },
-        };
+        /// <summary>
+        /// What shaping is asked to do, worked out once per change of <see cref="Ligatures"/> or
+        /// <see cref="FontFeatures"/> rather than per run, and swapped in whole so a reader never
+        /// sees half of one setting and half of the next.
+        /// </summary>
+        /// <param name="Features">Handed to every FormattedText; null leaves the shaper's defaults.</param>
+        /// <param name="Probe">The same list as the probe takes it; null for the defaults.</param>
+        /// <param name="Wanted">Whether any run could need the shaper at all: ligatures on, or a
+        /// feature asked for. Neither, and every run keeps the fast path without asking the probe.</param>
+        /// <param name="Requested">Whether the host asked for a feature of its own, beyond what the
+        /// ligature switch adds -- which is when a fallback cell has to be shaped too.</param>
+        /// <param name="ShapeEveryRun">A feature is limited to a range of characters (<c>zero[4:]</c>).
+        /// The probe's samples are one to three characters long, so they cannot say which runs a
+        /// range reaches; every run is shaped instead.</param>
+        internal sealed record ShapingSettings(
+            FontFeatureCollection? Features, LigatureProbe.ProbeFeatures? Probe, bool Wanted,
+            bool Requested = false, bool ShapeEveryRun = false);
+
+        /// <summary>Ligatures off and no features: the defaults' settings, built once.</summary>
+        private static readonly ShapingSettings LigaturesOffSettings = BuildShapingSettings(false, null);
+
+        private ShapingSettings _shaping = LigaturesOffSettings;
 
         /// <summary>
-        /// Whether this text must reach the shaper for the ligature switch to be honoured. The
-        /// glyph-run fast path maps characters to glyphs one for one, so a ligature can never form
-        /// there; a run containing a character the font's ligature alphabet names has to take the
-        /// FormattedText path while the switch is on. Fonts without ligatures — most — have a null
-        /// alphabet and decline nothing, so they keep the fast path everywhere.
+        /// Merges the switch with the requested features. With ligatures off, <c>calt=0</c> and
+        /// <c>liga=0</c> win: anything the list says about those two is dropped, so the switch
+        /// keeps meaning what it says. Every other feature passes through in order.
         /// </summary>
-        private bool LigaturesWantShaping(string text, FontStyle style, FontWeight weight)
+        internal static ShapingSettings BuildShapingSettings(bool ligatures, IEnumerable<FontFeature>? requested)
         {
-            if (!Ligatures)
+            var features = new FontFeatureCollection();
+            var anyRequested = false;
+            var ranged = false;
+
+            if (requested is not null)
+            {
+                foreach (var feature in requested)
+                {
+                    // FontFeature.Parse answers text it cannot read with an empty tag. HarfBuzz
+                    // would ignore it; leaving it out keeps it from splitting the probe's cache.
+                    if (feature is null || string.IsNullOrEmpty(feature.Tag))
+                        continue;
+                    if (!ligatures && (feature.Tag == "calt" || feature.Tag == "liga"))
+                        continue;
+
+                    features.Add(feature);
+                    anyRequested = true;
+                    ranged |= feature.Start != 0 || feature.End != -1;
+                }
+            }
+
+            if (!ligatures)
+            {
+                features.Add(new FontFeature { Tag = "calt", Value = 0 });
+                features.Add(new FontFeature { Tag = "liga", Value = 0 });
+            }
+
+            return features.Count == 0
+                ? new ShapingSettings(null, null, ligatures)
+                : new ShapingSettings(features, new LigatureProbe.ProbeFeatures(features.ToArray()),
+                                      ligatures || anyRequested, anyRequested, ranged);
+        }
+
+        /// <summary>
+        /// Whether this text must reach the shaper for the ligature switch and
+        /// <see cref="FontFeatures"/> to be honoured. The glyph-run fast path maps characters to
+        /// glyphs one for one, so neither a ligature nor a feature's alternate can form there; a run
+        /// containing a character the probe names has to take the FormattedText path. Fonts with
+        /// nothing to substitute — most — have a null alphabet and decline nothing, so they keep the
+        /// fast path everywhere.
+        /// </summary>
+        private bool FeaturesWantShaping(string text, FontStyle style, FontWeight weight)
+        {
+            var shaping = _shaping;
+            if (!shaping.Wanted)
                 return false;
+            if (shaping.ShapeEveryRun)
+                return true;
 
             // The probe runs in the background on the first ask — never on this thread, which is
             // mid-paint. Until it answers, runs build exactly as they would with ligatures off;
@@ -954,6 +1046,7 @@ namespace Iciclecreek.Terminal
             // calls back.
             var known = LigatureProbe.TryGetAlphabet(
                 new Typeface(FontFamily, style, weight),
+                shaping.Probe,
                 _onLigatureAlphabetKnown ??= _ => global::Avalonia.Threading.Dispatcher.UIThread.Post(InvalidateRunCaches),
                 out var alphabet);
 
@@ -2643,6 +2736,18 @@ namespace Iciclecreek.Terminal
                     InvalidateRunCaches();
             }
 
+            // And the shaping settings, which runs read rather than the properties: set from an object
+            // initialiser or the template, these arrive before the emulator does.
+            if (change.Property == LigaturesProperty || change.Property == FontFeaturesProperty)
+            {
+                _shaping = BuildShapingSettings(Ligatures, FontFeatures);
+
+                // A fallback cell's glyph is resolved under the features too -- see ResolveFallbackGlyph.
+                _fallbackGlyphs.Clear();
+                if (_terminal is not null)
+                    InvalidateRunCaches();
+            }
+
             // Once the emulator exists, this property IS its options, and assigning any other object
             // cannot reconfigure it -- XTerm.NET took its snapshot at construction and reads nothing
             // else. Rather than accept a write that would quietly go nowhere, the live instance is put
@@ -2711,10 +2816,10 @@ namespace Iciclecreek.Terminal
                 // posted: the next frame must not replay a line resolved under the old colour.
                 InvalidateRunCaches();
             }
-            else if (change.Property == LigaturesProperty || change.Property == FaintOpacityProperty)
+            else if (change.Property == FaintOpacityProperty)
             {
                 // Every line's cached runs were built with the old setting, and the cache is
-                // replayed rather than rebuilt — without the purge the switch would only reach
+                // replayed rather than rebuilt — without the purge the setting would only reach
                 // lines that happen to change afterwards, which looks like it half worked.
                 InvalidateRunCaches();
             }
@@ -4713,7 +4818,7 @@ namespace Iciclecreek.Terminal
                     {
                         if (fallbackRun)
                             glyphs = TryBuildFallbackGlyphRun(cell.CodePoint, text, style, weight);
-                        else if (!LigaturesWantShaping(text, style, weight))
+                        else if (!FeaturesWantShaping(text, style, weight))
                             glyphs = TryBuildGlyphRun(text, cellCount, style, weight);
                     }
                     if (glyphs is null)
@@ -4721,7 +4826,7 @@ namespace Iciclecreek.Terminal
                         var typeface = new Typeface(FontFamily, style, weight);
                         formattedText = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                                                           typeface, EffectiveFontSize, foreground);
-                        ApplyLigatureSetting(formattedText);
+                        ApplyFontFeatures(formattedText);
                         if (td != null)
                             formattedText.SetTextDecorations(td);
                     }

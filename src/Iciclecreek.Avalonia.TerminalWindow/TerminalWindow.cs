@@ -979,6 +979,7 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.CursorColorProperty, this.GetObservable(CursorColorProperty));
             _terminalControl.Bind(TerminalControl.BoldColorProperty, this.GetObservable(BoldColorProperty));
             _terminalControl.Bind(TerminalControl.LigaturesProperty, this.GetObservable(LigaturesProperty));
+            _terminalControl.Bind(TemplatedControl.FontFeaturesProperty, this.GetObservable(FontFeaturesProperty));
             _terminalControl.Bind(TerminalControl.FaintOpacityProperty, this.GetObservable(FaintOpacityProperty));
             _terminalControl.Bind(TerminalControl.ConvertEolProperty, this.GetObservable(ConvertEolProperty));
             _terminalControl.Bind(TerminalControl.AllowWindowOpsProperty, this.GetObservable(AllowWindowOpsProperty));
