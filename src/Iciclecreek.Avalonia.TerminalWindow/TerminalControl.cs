@@ -104,6 +104,12 @@ namespace Iciclecreek.Terminal
                 nameof(EnvironmentVariables),
                 defaultValue: null);
 
+        /// <inheritdoc cref="TerminalView.InheritEnvironmentProperty"/>
+        public static readonly StyledProperty<bool> InheritEnvironmentProperty =
+            AvaloniaProperty.Register<TerminalControl, bool>(
+                nameof(InheritEnvironment),
+                defaultValue: true);
+
         /// <inheritdoc cref="TerminalView.LigaturesProperty"/>
         public static readonly StyledProperty<bool> LigaturesProperty =
             AvaloniaProperty.Register<TerminalControl, bool>(
@@ -883,6 +889,13 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(EnvironmentVariablesProperty);
             set => SetValue(EnvironmentVariablesProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.InheritEnvironmentProperty"/>
+        public bool InheritEnvironment
+        {
+            get => GetValue(InheritEnvironmentProperty);
+            set => SetValue(InheritEnvironmentProperty, value);
         }
 
         /// <summary>

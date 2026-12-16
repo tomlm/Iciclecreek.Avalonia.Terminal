@@ -347,11 +347,13 @@ namespace Iciclecreek.Terminal
                     Cwd = workingDirectory,
                     App = processToLaunch,
                     VerbatimCommandLine = VerbatimCommandLine,
-                    UseAsyncIo = UseAsyncIo
+                    UseAsyncIo = UseAsyncIo,
+                    InheritEnvironment = InheritEnvironment
                 };
 
                 // Merged by the PTY layer into the environment the child would otherwise inherit, so a caller
-                // adding one variable does not have to rebuild the rest.
+                // adding one variable does not have to rebuild the rest -- or, with InheritEnvironment off,
+                // handed over as the child's whole environment, empty values included.
                 //
                 // TERM is set here because nothing else sets it. The PTY layer does not, and on Windows the
                 // environment has none to inherit, so the child was being launched with TERM absent entirely
@@ -365,9 +367,11 @@ namespace Iciclecreek.Terminal
                 // as the graphics. The keyboard protocol matters most: it changes how applications SEND input,
                 // so claiming it without answering risks breaking key handling to win a format negotiation
                 // that already falls back correctly.
-                var environment = EnvironmentVariables is null
-                    ? new Dictionary<string, string>()
-                    : new Dictionary<string, string>(EnvironmentVariables);
+                var environment = !InheritEnvironment && RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                    ? WithoutCaseVariants(EnvironmentVariables)
+                    : EnvironmentVariables is null
+                        ? new Dictionary<string, string>()
+                        : new Dictionary<string, string>(EnvironmentVariables);
 
                 if (!environment.ContainsKey("TERM"))
                     environment["TERM"] = DefaultTermType;
@@ -528,6 +532,31 @@ namespace Iciclecreek.Terminal
         {
             var spawn = PtySpawnOverride ?? PtyProvider.SpawnAsync;
             return Task.Run(() => spawn(options, token), token);
+        }
+
+        /// <summary>
+        /// The caller's variables with names compared as Windows compares them, without regard to case. Where
+        /// two spellings name one variable (<c>Path</c> and <c>PATH</c>), the one enumerated last decides the
+        /// value, as it does in the PTY layer's own merge when inheriting.
+        /// </summary>
+        /// <remarks>
+        /// <para>Used only on Windows with <see cref="InheritEnvironment"/> off. The PTY layer then copies the
+        /// dictionary into a case-insensitive one, and two spellings of one name make that copy throw, so the
+        /// launch failed -- including when the only duplicate was the default <c>TERM</c> added beside a
+        /// caller's <c>Term</c>, which this dictionary now recognises as the same variable.</para>
+        /// <para>Inheriting keeps the dictionary exactly as it always was, so a default launch is unchanged.
+        /// (On Windows that means a caller's <c>Term</c> gets a <c>TERM</c> added beside it, which then wins the
+        /// PTY layer's case-insensitive merge.)</para>
+        /// </remarks>
+        private static Dictionary<string, string> WithoutCaseVariants(IDictionary<string, string>? variables)
+        {
+            var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (variables != null)
+            {
+                foreach (var (name, value) in variables)
+                    environment[name] = value;
+            }
+            return environment;
         }
 
         /// <summary>
