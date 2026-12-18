@@ -18,6 +18,73 @@ public class PointerOptionsTests
     private const KeyModifiers All = Shift | KeyModifiers.Alt | KeyModifiers.Control;
 
     [AvaloniaTest]
+    [TestCase("normal")]
+    [TestCase("left-first")]
+    [TestCase("consume")]
+    [TestCase("capture")]
+    [TestCase("disable")]
+    public void One_pointer_pairs_each_reported_button_once(string ending)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("\x1b[?1000h\x1b[?1006h");
+        const string right = "\x1b[<2;1;1";
+        const string left = "\x1b[<0;1;1";
+        var leftFirst = ending == "left-first";
+        var first = leftFirst ? MouseButton.Left : MouseButton.Right;
+        var second = leftFirst ? MouseButton.Right : MouseButton.Left;
+        var down = leftFirst ? left + "M" + right + "M" : right + "M" + left + "M";
+        mouse.Button(first, true, false);
+        mouse.Button(second, true, true);
+        Assert.That(mouse.Sent, Is.EqualTo(down), "update kind identifies the second press");
+
+        if (ending == "consume")
+            mouse.Window.AddHandler(InputElement.PointerReleasedEvent, (_, e) =>
+            {
+                if (e.InitialPressMouseButton == MouseButton.Left)
+                    e.Handled = true;
+            }, RoutingStrategies.Tunnel);
+        if (ending == "capture")
+            mouse.LoseCapture();
+        if (ending == "disable")
+            mouse.View.PointerOptions = new() { MouseReporting = false };
+
+        mouse.Button(second, false, true);
+        mouse.Button(first, false, false);
+        mouse.LoseCapture();
+        var releases = ending switch
+        {
+            "consume" => right + "m",
+            "capture" or "disable" => right + "m" + left + "m",
+            "left-first" => right + "m" + left + "m",
+            _ => left + "m" + right + "m"
+        };
+        Assert.That(mouse.Sent, Is.EqualTo(down + releases));
+    }
+
+    [AvaloniaTest]
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Headless_mouse_chord_reports_both_buttons_in_order(bool consume)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("\x1b[?1000h\x1b[?1006h");
+        var point = mouse.View.TranslatePoint(new Point(mouse.View.GutterWidth + mouse.View.CharWidth / 2,
+            mouse.View.CharHeight / 2), mouse.Window)!.Value;
+        if (consume)
+            mouse.Window.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+            {
+                if (e.GetCurrentPoint(mouse.View).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonReleased)
+                    e.Handled = true;
+            }, RoutingStrategies.Tunnel);
+        mouse.Window.MouseDown(point, MouseButton.Right);
+        mouse.Window.MouseDown(point, MouseButton.Left, RawInputModifiers.RightMouseButton);
+        mouse.Window.MouseUp(point, MouseButton.Left, RawInputModifiers.RightMouseButton);
+        mouse.Window.MouseUp(point, MouseButton.Right);
+        var leftUp = consume ? "" : "\x1b[<0;1;1m";
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<2;1;1M\x1b[<0;1;1M" + leftUp + "\x1b[<2;1;1m"));
+    }
+
+    [AvaloniaTest]
     [TestCase("capture")]
     [TestCase("release")]
     [TestCase("move")]
@@ -495,6 +562,29 @@ public class PointerOptionsTests
             View.RaiseEvent(new PointerReleasedEventArgs(View, pointer ?? _pointer, View, new Point(x, 1), 0,
                 new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
                 keys, MouseButton.Left));
+
+        public Window Window => _window;
+
+        public void Button(MouseButton button, bool down, bool otherHeld)
+        {
+            var left = button == MouseButton.Left;
+            var state = otherHeld
+                ? (left ? RawInputModifiers.RightMouseButton : RawInputModifiers.LeftMouseButton)
+                : RawInputModifiers.None;
+            if (down)
+            {
+                state |= left ? RawInputModifiers.LeftMouseButton : RawInputModifiers.RightMouseButton;
+                var kind = left ? PointerUpdateKind.LeftButtonPressed : PointerUpdateKind.RightButtonPressed;
+                View.RaiseEvent(new PointerPressedEventArgs(View, _pointer, View, new Point(1, 1), 0,
+                    new PointerPointProperties(state, kind), KeyModifiers.None));
+            }
+            else
+            {
+                var kind = left ? PointerUpdateKind.LeftButtonReleased : PointerUpdateKind.RightButtonReleased;
+                View.RaiseEvent(new PointerReleasedEventArgs(View, _pointer, View, new Point(1, 1), 0,
+                    new PointerPointProperties(state, kind), KeyModifiers.None, button));
+            }
+        }
 
         public void ButtonClick(MouseButton button, KeyModifiers keys = default)
         {

@@ -24,7 +24,7 @@ public partial class TerminalView
     }
 
     private readonly record struct ReportedPress(long Session, XT.Input.MouseButton Button, Point Point, KeyModifiers Keys);
-    private readonly Dictionary<int, ReportedPress> _reportedPresses = new();
+    private readonly Dictionary<(int PointerId, XT.Input.MouseButton Button), ReportedPress> _reportedPresses = new();
     private (int PointerId, ulong Time, Rect Area, KeyModifiers Keys, int Count)? _lastClick;
 
     private bool ShouldReportMouse(KeyModifiers keys, bool hover = false)
@@ -60,45 +60,71 @@ public partial class TerminalView
     private void OnPointerOptionsChanged()
     {
         ResetPointerHistory();
-        if (PointerOptions.MouseReporting || _reportedPresses.Count == 0)
-            return;
-
-        // Sending the first release can re-enter the view through InputSent.
-        var presses = _reportedPresses.Values.ToArray();
-        _reportedPresses.Clear();
-        foreach (var press in presses)
-            FinishReportedPress(press);
+        if (!PointerOptions.MouseReporting)
+            FinishReportedPresses();
     }
 
-    // A host can consume the release in the tunnel. Avalonia then skips OnPointerReleased
-    // but still drops capture. Forget this press so that loss does not synthesize another up.
-    private void ObserveHandledRelease(object? sender, PointerReleasedEventArgs e)
+    private void FinishReportedPresses(int? pointerId = null)
     {
-        if (e.Handled && TryTakeReportedPress(e, out _))
+        if (_reportedPresses.Count == 0)
+            return;
+
+        // Remove the whole batch before InputSent can re-enter the view.
+        var presses = _reportedPresses.Where(pair => pointerId == null || pair.Key.PointerId == pointerId).ToArray();
+        foreach (var pair in presses)
+            _reportedPresses.Remove(pair.Key);
+        foreach (var pair in presses)
+            FinishReportedPress(pair.Value);
+    }
+
+    private static XT.Input.MouseButton PressedButton(PointerUpdateKind kind) => kind switch
+    {
+        PointerUpdateKind.LeftButtonPressed => XT.Input.MouseButton.Left,
+        PointerUpdateKind.MiddleButtonPressed => XT.Input.MouseButton.Middle,
+        PointerUpdateKind.RightButtonPressed => XT.Input.MouseButton.Right,
+        _ => XT.Input.MouseButton.None
+    };
+
+    private static XT.Input.MouseButton ReleasedButton(PointerEventArgs e, PointerUpdateKind kind) => kind switch
+    {
+        PointerUpdateKind.LeftButtonReleased => XT.Input.MouseButton.Left,
+        PointerUpdateKind.MiddleButtonReleased => XT.Input.MouseButton.Middle,
+        PointerUpdateKind.RightButtonReleased => XT.Input.MouseButton.Right,
+        PointerUpdateKind.Other when e is PointerReleasedEventArgs release => release.InitialPressMouseButton switch
+        {
+            MouseButton.Left => XT.Input.MouseButton.Left,
+            MouseButton.Middle => XT.Input.MouseButton.Middle,
+            MouseButton.Right => XT.Input.MouseButton.Right,
+            _ => XT.Input.MouseButton.None
+        },
+        _ => XT.Input.MouseButton.None
+    };
+
+    // Avalonia routes intermediate button transitions as moves. A tunnel handler
+    // consuming either form of release also owns the decision not to report it.
+    private void ObserveHandledRelease(object? sender, PointerEventArgs e)
+    {
+        if (!e.Handled || _reportedPresses.Count == 0)
+            return;
+
+        var button = ReleasedButton(e, e.GetCurrentPoint(this).Properties.PointerUpdateKind);
+        if (_reportedPresses.Remove((e.Pointer.Id, button)))
             _lastReportedMotion = null;
     }
 
-    private bool TryTakeReportedPress(PointerReleasedEventArgs e, out ReportedPress press)
+    private bool ReleaseReportedButton(PointerEventArgs e, XT.Input.MouseButton button)
     {
-        if (!_reportedPresses.TryGetValue(e.Pointer.Id, out press))
+        if (!_reportedPresses.Remove((e.Pointer.Id, button), out var press))
             return false;
 
-        return (press.Button, e.InitialPressMouseButton) is
-            ((XT.Input.MouseButton.Left, MouseButton.Left) or
-             (XT.Input.MouseButton.Middle, MouseButton.Middle) or
-             (XT.Input.MouseButton.Right, MouseButton.Right)) &&
-            _reportedPresses.Remove(e.Pointer.Id);
+        FinishReportedPress(press with { Point = e.GetPosition(this), Keys = e.KeyModifiers });
+        return true;
     }
 
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
-        if (_reportedPresses.Remove(e.Pointer.Id, out var press))
-        {
-            FinishReportedPress(press);
-            return;
-        }
-
+        FinishReportedPresses(e.Pointer.Id);
         _pendingUrlClicks.Remove(e.Pointer.Id);
         if (_selectingPointerId == e.Pointer.Id)
         {

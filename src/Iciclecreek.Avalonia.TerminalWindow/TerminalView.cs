@@ -4133,7 +4133,12 @@ namespace Iciclecreek.Terminal
                 // A deferred press left selection editing and following to this commit.
                 if (!deferred)
                 {
-                    await SendToPtyAsync(Win32TextRecords(e.Text!)).ConfigureAwait(false);
+                    // Following can notify a host that detaches and reattaches the same PTY.
+                    var session = SessionId;
+                    if (_scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Keystroke))
+                        FollowTail();
+                    if (session == SessionId)
+                        await SendToPtyAsync(Win32TextRecords(e.Text!), to: ptyConnection, session: session).ConfigureAwait(false);
                     return;
                 }
             }
@@ -4180,6 +4185,9 @@ namespace Iciclecreek.Terminal
 
         private void OnTerminalBufferChanged(object? sender, XT.Events.TerminalEvents.BufferChangedEventArgs e)
         {
+            if (_bufferWriteInProgress && e.Buffer == XT.Common.BufferType.Normal)
+                NoteNormalReturn();
+
             Dispatcher.UIThread.Post(() =>
             {
                 var oldValue = _isAlternateBuffer;

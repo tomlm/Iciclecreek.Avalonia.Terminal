@@ -13,6 +13,41 @@ public class KeyPreprocessorTests
     public enum Protocol { Legacy, Kitty, Win32 }
 
     [AvaloniaTest]
+    [TestCase(Protocol.Kitty, "original")]
+    [TestCase(Protocol.Win32, "original")]
+    [TestCase(Protocol.Kitty, "alt")]
+    [TestCase(Protocol.Win32, "alt")]
+    [TestCase(Protocol.Kitty, "null")]
+    [TestCase(Protocol.Win32, "null")]
+    [TestCase(Protocol.Kitty, "null-alt")]
+    [TestCase(Protocol.Win32, "null-alt")]
+    public void Press_only_remap_keeps_identity_and_uses_release_modifiers(Protocol protocol, string release)
+    {
+        using var s = new Session(protocol);
+        s.View.KeyPreprocessor = key => !key.IsKeyUp
+            ? key with { Key = Key.Z, KeySymbol = "z", KeyModifiers = KeyModifiers.Control }
+            : release switch
+            {
+                "null" or "null-alt" => null,
+                "alt" => key with { KeyModifiers = KeyModifiers.Alt },
+                _ => key
+            };
+        s.A();
+        var down = s.Sent;
+        var physical = release == "null-alt" ? KeyModifiers.Alt : KeyModifiers.None;
+        Assert.That(Send(s.View, Key.A, "a", PhysicalKey.A, physical, up: true).Handled, Is.True);
+        var mapped = s.Sent;
+        Assert.That(mapped.Length, Is.GreaterThan(down.Length));
+
+        // Compare with the bytes for the same physical key reporting Z directly.
+        s.View.KeyPreprocessor = null;
+        Send(s.View, Key.Z, "z", PhysicalKey.A, KeyModifiers.Control);
+        Send(s.View, Key.Z, "z", PhysicalKey.A,
+            release == "alt" ? KeyModifiers.Alt : physical, up: true);
+        Assert.That(mapped, Is.EqualTo(s.Sent[mapped.Length..]));
+    }
+
+    [AvaloniaTest]
     public void InputSent_cannot_redirect_a_remapped_key()
     {
         using var s = new Session(Protocol.Legacy);

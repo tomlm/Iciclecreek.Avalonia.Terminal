@@ -58,9 +58,13 @@ namespace Iciclecreek.Terminal
                 // the hover state, which goes stale whenever the viewport moves without the pointer
                 // (wheel scroll, new output), and armed here but raised on release the way other
                 // terminals do it.
-                _pendingUrlClicks.Remove(e.Pointer.Id);
-                if (LinkModifiersHeld(e.KeyModifiers) &&
-                    e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+                var props = e.GetCurrentPoint(this).Properties;
+                var button = props.PointerUpdateKind == PointerUpdateKind.Other
+                    ? ConvertPointerButton(props) : PressedButton(props.PointerUpdateKind);
+                var left = button == XT.Input.MouseButton.Left;
+                if (left)
+                    _pendingUrlClicks.Remove(e.Pointer.Id);
+                if (left && LinkModifiersHeld(e.KeyModifiers))
                 {
                     var pressed = FindUrlAtColumn(_terminal.Buffer.ViewportY + row, col);
                     if (pressed != null)
@@ -81,12 +85,11 @@ namespace Iciclecreek.Terminal
                         e.Handled = true;
                         return;
                     }
-                    var props = e.GetCurrentPoint(this).Properties;
-                    if (!props.IsLeftButtonPressed)
+                    if (!left)
                         _lastClick = null;
 
                     // Right-click: copy if selection exists, otherwise paste
-                    if (props.IsRightButtonPressed)
+                    if (button == XT.Input.MouseButton.Right)
                     {
                         // Claimed BEFORE the await, not after it.
                         //
@@ -116,14 +119,14 @@ namespace Iciclecreek.Terminal
                     }
 
                     // Left-click clears existing selection before starting new one
-                    if (props.IsLeftButtonPressed && _terminal.Selection.HasSelection)
+                    if (left && _terminal.Selection.HasSelection)
                     {
                         _terminal.Selection.ClearSelection();
                         RequestPaint();
                     }
 
                     // Determine selection mode based on click count
-                    var clickCount = props.IsLeftButtonPressed ? SelectionClickCount(e, point) : e.ClickCount;
+                    var clickCount = left ? SelectionClickCount(e, point) : e.ClickCount;
                     var mode = clickCount switch
                     {
                         2 => XT.Selection.SelectionMode.Word,
@@ -154,22 +157,30 @@ namespace Iciclecreek.Terminal
                     return;
                 }
 
-                _lastClick = null;
-                var session = SessionId;
-                var button = ConvertPointerButton(e.GetCurrentPoint(this).Properties);
-                var modifiers = ConvertAvaloniaModifiers(e.KeyModifiers);
-
-                var sequence = _terminal.GenerateMouseEvent(button, col, row, PointerPixelX(point.X), PointerPixelY(point.Y), XT.Input.MouseEventType.Down, modifiers);
-                if (!string.IsNullOrEmpty(sequence))
-                {
-                    _reportedPresses[e.Pointer.Id] = new(session, button, point, e.KeyModifiers);
-                    await SendToPtyAsync(sequence, session: session).ConfigureAwait(false);
-                }
+                await ReportButtonDownAsync(e, button, point, col, row).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"Error handling mouse press: {ex.Message}");
             }
+        }
+
+        private Task ReportButtonDownAsync(PointerEventArgs e, XT.Input.MouseButton button, Point point, int col, int row)
+        {
+            _lastClick = null;
+            _lastReportedMotion = null;
+            var key = (e.Pointer.Id, button);
+            if (button == XT.Input.MouseButton.None || _reportedPresses.ContainsKey(key))
+                return Task.CompletedTask;
+
+            var session = SessionId;
+            var sequence = _terminal.GenerateMouseEvent(button, col, row, PointerPixelX(point.X), PointerPixelY(point.Y),
+                XT.Input.MouseEventType.Down, ConvertAvaloniaModifiers(e.KeyModifiers));
+            if (string.IsNullOrEmpty(sequence))
+                return Task.CompletedTask;
+
+            _reportedPresses[key] = new(session, button, point, e.KeyModifiers);
+            return SendToPtyAsync(sequence, session: session);
         }
 
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -178,15 +189,13 @@ namespace Iciclecreek.Terminal
 
             try
             {
-                if (TryTakeReportedPress(e, out var press))
-                {
-                    FinishReportedPress(press with { Point = e.GetPosition(this), Keys = e.KeyModifiers });
+                var button = ReleasedButton(e, e.GetCurrentPoint(this).Properties.PointerUpdateKind);
+                if (ReleaseReportedButton(e, button))
                     return;
-                }
 
                 // Complete a Ctrl+Click armed on press. Handling the release too keeps a mouse-reporting
                 // application from seeing an "up" with no matching "down".
-                if (_pendingUrlClicks.Remove(e.Pointer.Id, out var pendingUrl))
+                if (button == XT.Input.MouseButton.Left && _pendingUrlClicks.Remove(e.Pointer.Id, out var pendingUrl))
                 {
                     var releasePoint = e.GetPosition(this);
                     var releaseCol = PointerColumn(releasePoint.X);
@@ -240,6 +249,23 @@ namespace Iciclecreek.Terminal
                 if (_lastClick is { } last && !last.Area.Contains(point))
                     _lastClick = null;
 
+                // Between the first down and the final up Avalonia can deliver
+                // button changes on PointerMoved, even at a stationary position.
+                var props = e.GetCurrentPoint(this).Properties;
+                var pressed = PressedButton(props.PointerUpdateKind);
+                if (pressed != XT.Input.MouseButton.None)
+                {
+                    if (ShouldReportMouse(e.KeyModifiers))
+                        await ReportButtonDownAsync(e, pressed, point, col, row).ConfigureAwait(false);
+                    return;
+                }
+                var released = ReleasedButton(e, props.PointerUpdateKind);
+                if (released != XT.Input.MouseButton.None)
+                {
+                    ReleaseReportedButton(e, released);
+                    return;
+                }
+
                 // If we're selecting, update the selection
                 if (_selectingPointerId == e.Pointer.Id)
                 {
@@ -288,14 +314,14 @@ namespace Iciclecreek.Terminal
                 int bufferLine = _terminal.Buffer.ViewportY + row;
                 UpdateHoveredUrl(bufferLine, col, e.KeyModifiers);
 
-                var button = ConvertPointerButton(e.GetCurrentPoint(this).Properties);
+                var button = ConvertPointerButton(props);
                 var dragging = button != XT.Input.MouseButton.None;
                 if (dragging)
                 {
                     // A host press (including a link or clipboard gesture) never starts an application drag.
-                    if (!_reportedPresses.TryGetValue(e.Pointer.Id, out var press) || press.Session != SessionId)
+                    if (!_reportedPresses.TryGetValue((e.Pointer.Id, button), out var press) || press.Session != SessionId)
                         return;
-                    _reportedPresses[e.Pointer.Id] = press with { Point = point, Keys = e.KeyModifiers };
+                    _reportedPresses[(e.Pointer.Id, button)] = press with { Point = point, Keys = e.KeyModifiers };
                 }
                 else if (!ShouldReportMouse(e.KeyModifiers, hover: true))
                 {
