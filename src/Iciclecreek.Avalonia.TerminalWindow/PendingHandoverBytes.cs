@@ -43,6 +43,10 @@ namespace Iciclecreek.Terminal
             /// what it read has been delivered or parked.</summary>
             public readonly SemaphoreSlim Gate = new(1, 1);
 
+            // A blocking write can outlive a detach. Only another writer to this same
+            // connection must wait for it, even when a different view has attached.
+            public readonly SemaphoreSlim Writer = new(1, 1);
+
             private byte[]? _bytes;
 
             /// <summary>Appends a chunk its reader could not deliver. Call holding <see cref="Gate"/>.</summary>

@@ -84,6 +84,10 @@ namespace Iciclecreek.Terminal
                 nameof(ShowCaretOnClick),
                 defaultValue: false);
 
+        /// <inheritdoc cref="TerminalView.ConfigurePtyOptionsProperty"/>
+        public static readonly StyledProperty<Action<Porta.Pty.PtyOptions>?> ConfigurePtyOptionsProperty =
+            AvaloniaProperty.Register<TerminalControl, Action<Porta.Pty.PtyOptions>?>(nameof(ConfigurePtyOptions));
+
         /// <inheritdoc cref="TerminalView.VerbatimCommandLineProperty"/>
         public static readonly StyledProperty<bool> VerbatimCommandLineProperty =
             AvaloniaProperty.Register<TerminalControl, bool>(
@@ -329,6 +333,14 @@ namespace Iciclecreek.Terminal
             base.OnAttachedToLogicalTree(e);
         }
 
+        /// <inheritdoc/>
+        protected override void OnDetachedFromLogicalTree(global::Avalonia.LogicalTree.LogicalTreeAttachmentEventArgs e)
+        {
+            // Before the first template there is no view to discard this copy on detach.
+            TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
+            base.OnDetachedFromLogicalTree(e);
+        }
+
         /// <summary>
         /// Gives the control <see cref="DefaultTheme"/> when nothing else has supplied a theme for it.
         /// </summary>
@@ -370,6 +382,8 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public void Dispose()
         {
+            _disposed = true;
+            TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
             _terminalView?.Dispose();
             GC.SuppressFinalize(this);
         }
@@ -607,6 +621,29 @@ namespace Iciclecreek.Terminal
         /// <summary>Pastes text from the clipboard into the terminal.</summary>
         public Task PasteAsync() => _terminalView?.PasteAsync() ?? Task.CompletedTask;
 
+        private byte[]? _pendingLaunchInput;
+        private bool _disposed;
+
+        /// <inheritdoc cref="TerminalView.SetNextLaunchInput"/>
+        public void SetNextLaunchInput(ReadOnlySpan<byte> bytes)
+        {
+            VerifyAccess();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_terminalView != null)
+            {
+                _terminalView.SetNextLaunchInput(bytes);
+                return;
+            }
+
+            TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
+            if (!bytes.IsEmpty)
+                _pendingLaunchInput = bytes.ToArray();
+        }
+
+        // Either OnApplyTemplate or the part's initialization can run first. Move the
+        // snapshot just once, before even a LaunchBeforeLoaded spawn can consume it.
+        internal void TransferLaunchInput(TerminalView view) => view.AdoptLaunchInput(ref _pendingLaunchInput);
+
         /// <inheritdoc cref="TerminalView.AttachConnection"/>
         /// <exception cref="InvalidOperationException">The template has not been applied yet.</exception>
         /// <remarks>
@@ -617,6 +654,7 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public void AttachConnection(Porta.Pty.IPtyConnection connection)
         {
+            TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
             if (_terminalView == null)
                 ApplyTemplate();
 
@@ -627,7 +665,11 @@ namespace Iciclecreek.Terminal
         }
 
         /// <inheritdoc cref="TerminalView.DetachConnection"/>
-        public Porta.Pty.IPtyConnection? DetachConnection() => _terminalView?.DetachConnection();
+        public Porta.Pty.IPtyConnection? DetachConnection()
+        {
+            TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
+            return _terminalView?.DetachConnection();
+        }
 
         /// <inheritdoc cref="TerminalView.IsLive"/>
         public bool IsLive => _terminalView?.IsLive ?? false;
@@ -643,7 +685,11 @@ namespace Iciclecreek.Terminal
         /// (e.g. moving between windows). Prevents the PTY process from being killed
         /// during the detach. Pair with <see cref="EndReparent"/> after re-attaching.
         /// </summary>
-        public void BeginReparent() => _terminalView?.BeginReparent();
+        public void BeginReparent()
+        {
+            TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
+            _terminalView?.BeginReparent();
+        }
 
         /// <summary>
         /// Call after the control has been re-attached to a new visual tree to restore
@@ -696,6 +742,29 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(ClearSelectionOnTypingProperty);
             set => SetValue(ClearSelectionOnTypingProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.KeyPreprocessorProperty"/>
+        public static readonly StyledProperty<Func<TerminalKey, TerminalKey?>?> KeyPreprocessorProperty =
+            AvaloniaProperty.Register<TerminalControl, Func<TerminalKey, TerminalKey?>?>(nameof(KeyPreprocessor));
+
+        /// <inheritdoc cref="KeyPreprocessorProperty"/>
+        public Func<TerminalKey, TerminalKey?>? KeyPreprocessor
+        {
+            get => GetValue(KeyPreprocessorProperty);
+            set => SetValue(KeyPreprocessorProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.PointerOptionsProperty"/>
+        public static readonly StyledProperty<TerminalPointerOptions> PointerOptionsProperty =
+            AvaloniaProperty.Register<TerminalControl, TerminalPointerOptions>(
+                nameof(PointerOptions), new TerminalPointerOptions(), validate: value => value != null);
+
+        /// <inheritdoc cref="TerminalView.PointerOptionsProperty"/>
+        public TerminalPointerOptions PointerOptions
+        {
+            get => GetValue(PointerOptionsProperty);
+            set => SetValue(PointerOptionsProperty, value);
         }
 
         /// <inheritdoc cref="TerminalView.LinkClickModifiersProperty"/>
@@ -926,11 +995,30 @@ namespace Iciclecreek.Terminal
             set => SetValue(AutoScrollToBottomProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.ScrollToBottomTriggersProperty"/>
+        public static readonly StyledProperty<ScrollToBottomTriggers> ScrollToBottomTriggersProperty =
+            AvaloniaProperty.Register<TerminalControl, ScrollToBottomTriggers>(
+                nameof(ScrollToBottomTriggers), defaultValue: ScrollToBottomTriggers.Keystroke);
+
+        /// <inheritdoc cref="ScrollToBottomTriggersProperty"/>
+        public ScrollToBottomTriggers ScrollToBottomTriggers
+        {
+            get => GetValue(ScrollToBottomTriggersProperty);
+            set => SetValue(ScrollToBottomTriggersProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.IsFollowingTail"/>
         public bool IsFollowingTail => _terminalView?.IsFollowingTail ?? true;
 
         /// <inheritdoc cref="TerminalView.FollowTail"/>
         public void FollowTail() => _terminalView?.FollowTail();
+
+        /// <inheritdoc cref="TerminalView.ConfigurePtyOptionsProperty"/>
+        public Action<Porta.Pty.PtyOptions>? ConfigurePtyOptions
+        {
+            get => GetValue(ConfigurePtyOptionsProperty);
+            set => SetValue(ConfigurePtyOptionsProperty, value);
+        }
 
         /// <inheritdoc cref="TerminalView.VerbatimCommandLineProperty"/>
         public bool VerbatimCommandLine
@@ -987,7 +1075,8 @@ namespace Iciclecreek.Terminal
         {
             if (_terminalView == null)
             {
-                ApplyTemplate();
+                try { ApplyTemplate(); }
+                finally { TerminalView.ClearLaunchInput(ref _pendingLaunchInput); }
             }
 
             if (_terminalView == null)
@@ -1080,6 +1169,7 @@ namespace Iciclecreek.Terminal
 
             if (_terminalView != null)
             {
+                TransferLaunchInput(_terminalView);
                 _terminalView.Options = Options ?? new XTerm.Options.TerminalOptions();
                 _terminalView.PropertyChanged += OnTerminalViewPropertyChanged;
                 _terminalView.ProcessExited += OnTerminalViewProcessExited;

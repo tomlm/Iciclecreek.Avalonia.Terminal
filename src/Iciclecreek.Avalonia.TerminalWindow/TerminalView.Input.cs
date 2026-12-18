@@ -402,6 +402,27 @@ namespace Iciclecreek.Terminal
             _ => false,
         };
 
+        // Keyboard anchors are viewport-relative. Even when the same cells are still selected,
+        // a new prompt, a scroll or a replacement session can make them unsafe to edit.
+        private readonly record struct SelectionContext(long Session, long Top, int Cols, int Rows, int Prompt, int Cursor);
+        private SelectionContext _selectionContext;
+        private volatile int _promptGeneration;
+
+        private SelectionContext InputContext()
+        {
+            var buffer = _terminal.Buffer;
+            // Use the same viewport-relative caret boundary as the keyboard selection.
+            var cols = _terminal.Cols;
+            return new(SessionId, buffer.TrimmedLines + buffer.ViewportY, cols, _terminal.Rows,
+                _promptGeneration, InputCursorRow * cols + buffer.X);
+        }
+
+        private bool HasLiveKeyboardSelection =>
+            _kbSelAnchor != null && _selectionContext == InputContext() &&
+            _terminal.Selection.TryGetSelection(out var range) && range.StartY >= _terminal.Buffer.YBase;
+
+        private int InputCursorRow => _terminal.Buffer.YBase + _terminal.Buffer.Y - _terminal.Buffer.ViewportY;
+
         /// <summary>
         /// The keystrokes that would remove the current selection, WITHOUT clearing it.
         /// </summary>
@@ -414,12 +435,8 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         private string BuildKeyboardSelectionDeletion()
         {
-            if (_kbSelAnchor is null || !_terminal.Selection.HasSelection)
+            if (!CanRemoveSelection || _kbSelAnchor is not { } anchor)
                 return string.Empty;
-            if (_terminal.IsAlternateBufferActive)
-                return string.Empty;
-
-            int anchor = _kbSelAnchor.Value;
             int count = Math.Abs(anchor - _kbSelFocus);
             if (count == 0)
                 return string.Empty;
@@ -528,12 +545,15 @@ namespace Iciclecreek.Terminal
             int cols = Math.Max(1, _terminal.Cols);
             int lastBoundary = cols * Math.Max(1, _terminal.Rows);
 
-            // A selection dropped by anything else (a click, a plain keystroke) re-anchors at the cursor.
-            if (_kbSelAnchor is null || !_terminal.Selection.HasSelection)
+            // A parked viewport need not contain the live cursor. Never substitute a history
+            // row for it, or forward this local gesture to the shell as cursor movement.
+            var cursorRow = InputCursorRow;
+            if ((uint)cursorRow >= (uint)_terminal.Rows)
+                return true;
+
+            if (!HasLiveKeyboardSelection)
             {
-                int cursorRow = Math.Clamp(
-                    _terminal.Buffer.YBase + _terminal.Buffer.Y - _terminal.Buffer.ViewportY,
-                    0, Math.Max(0, _terminal.Rows - 1));
+                _selectionContext = InputContext();
                 int cursorOrd = Math.Clamp(cursorRow * cols + _terminal.Buffer.X, 0, lastBoundary);
                 _kbSelAnchor = cursorOrd;
                 _kbSelFocus = cursorOrd;
@@ -566,7 +586,7 @@ namespace Iciclecreek.Terminal
             _kbSelFocus = Math.Clamp(focus, floor, ceiling);
             _kbSelWholeInput = false;   // the user is steering an edge again, so the caret means something
 
-            int anchor = _kbSelAnchor.Value;
+            int anchor = _kbSelAnchor!.Value;
             if (_kbSelFocus == anchor)
             {
                 _terminal.Selection.ClearSelection();
@@ -611,8 +631,10 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         public async Task<bool> SelectInputAsync()
         {
-            if (IsKeyboardLocked)
+            if (IsKeyboardLocked || (uint)InputCursorRow >= (uint)_terminal.Rows)
                 return false;
+
+            var context = InputContext();
 
             // Sample the prompt edge if it has not been sampled yet — pressing this before typing anything
             // is a perfectly ordinary thing to do, and the cursor is sitting on the answer.
@@ -636,8 +658,16 @@ namespace Iciclecreek.Terminal
 
             var toEnd = _terminal.GenerateKeyInput(XT.Input.Key.End, XT.Input.KeyModifiers.None);
             if (!string.IsNullOrEmpty(toEnd))
-                await SendToPtyAsync(toEnd).ConfigureAwait(false);
+                await SendToPtyAsync(toEnd, session: context.Session).ConfigureAwait(false);
 
+            // End can take effect inside the send or in a later PTY read. Allow a pending
+            // response to leave the selection visible, but only edit from its exact end.
+            var expected = context with { Cursor = end };
+            var current = InputContext();
+            if (current != context && current != expected)
+                return false;
+
+            _selectionContext = expected;
             _kbSelAnchor = end;
             _kbSelFocus = start;
             _kbSelWholeInput = true;
@@ -651,7 +681,7 @@ namespace Iciclecreek.Terminal
 
         /// <summary>
         /// The lowest boundary a keyboard selection may reach: the start of the shell's editable input when
-        /// that is on screen, otherwise the top of the viewport.
+        /// known, otherwise the start of the cursor's logical line on the live screen.
         /// </summary>
         /// <remarks>
         /// Selecting back over the prompt is never what the user meant — the prompt is not theirs to edit,
@@ -660,19 +690,27 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         private int InputStartBoundary(int cols, int lastBoundary)
         {
-            if (_inputStartRow < 0)
-                return 0;
-
-            int row = _inputStartRow - _terminal.Buffer.ViewportY;
-            if (row < 0 || row >= _terminal.Rows)
-                return 0;
-
-            return Math.Clamp(row * cols + _inputStartCol, 0, lastBoundary);
+            var buffer = _terminal.Buffer;
+            int start = _inputStartRow;
+            int column = _inputStartCol;
+            if (start < buffer.YBase || start > buffer.YBase + buffer.Y)
+            {
+                // Without a usable prompt marker, stay on the cursor's logical line.
+                start = buffer.YBase + buffer.Y;
+                while (start > buffer.YBase && buffer.GetLine(start)?.IsWrapped == true)
+                    start--;
+                column = 0;
+            }
+            return Math.Clamp((start - buffer.ViewportY) * cols + column, 0, lastBoundary);
         }
 
         protected override async void OnKeyUp(KeyEventArgs e)
         {
+            _strokeText = default;
             RefreshHoverForModifierKey(e, pressed: false);
+            // A release can also arrive in the gap between detach and attach.
+            if (_retiredKeys.Remove(StrokeId(e)))
+                return;
 
             // Only process input if this terminal has focus
             if (!IsFocused)
@@ -689,11 +727,15 @@ namespace Iciclecreek.Terminal
                 return;
             }
 
+            var original = e;
+            if (!PreprocessKey(ref e))
+                return;
+
             // A locked keyboard drops a release whose press it also dropped. A release whose press
             // went out BEFORE the lock is let through: it finishes a keystroke the application already
             // saw, not new input. That is KAM's ordinary use -- read a key, lock while acting on it --
             // and dropping the release leaves the application believing the key is still held.
-            var key = (e.PhysicalKey, e.Key);
+            var key = HeldKey(original, e);
             if (IsKeyboardLocked && !_keysHeld.Contains(key) && !_win32KeysDown.Contains(key))
             {
                 _win32RecordSentForThisStroke = false;
@@ -720,7 +762,8 @@ namespace Iciclecreek.Terminal
 
                 if (useWin32Format)
                 {
-                    _win32KeysDown.Remove(key);
+                    if (!_win32KeysDown.Remove(key))
+                        return;
                     var sequence = GenerateWin32InputSequence(e, isKeyDown: false);
                     if (!string.IsNullOrEmpty(sequence))
                     {
@@ -729,7 +772,7 @@ namespace Iciclecreek.Terminal
                         // while still marked unhandled -- the flag would arrive after whoever was
                         // going to act on it already had. Nothing between here and the send can
                         // decide not to send, so there is nothing to be premature about.
-                        e.Handled = true;
+                        original.Handled = true;
                         await SendToPtyAsync(sequence).ConfigureAwait(false);
                     }
 
@@ -740,7 +783,7 @@ namespace Iciclecreek.Terminal
                 // encodings describe presses and repeats, which is why key-up reached nothing but
                 // the Win32 path before this. Whether a release is reported is the negotiated flags'
                 // decision, and the generator answers null when they say not to.
-                await TrySendKittyKeyAsync(e, XT.Input.KittyKeyboardEventType.Release).ConfigureAwait(false);
+                await TrySendKittyKeyAsync(e, original, XT.Input.KittyKeyboardEventType.Release).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -791,8 +834,7 @@ namespace Iciclecreek.Terminal
 
             // A key held while focus moves away never sends its release here, and would otherwise
             // stay in the set for ever -- so the next real press of it would report as a repeat.
-            _keysHeld.Clear();
-            _win32KeysDown.Clear();
+            ClearPreprocessedKeys();
 
             Debug.WriteLine($"[TerminalView] OnLostFocus");
 
@@ -983,7 +1025,7 @@ namespace Iciclecreek.Terminal
         /// between and "there" typed over a selection arrives as "heret". Ignored when this returns
         /// false, since the key was not claimed and the caller still owns the deletion.
         /// </param>
-        private async Task<bool> TrySendKittyKeyAsync(KeyEventArgs e, XT.Input.KittyKeyboardEventType eventType,
+        private async Task<bool> TrySendKittyKeyAsync(KeyEventArgs e, KeyEventArgs original, XT.Input.KittyKeyboardEventType eventType,
                                                       string pendingErase = "")
         {
             if (!_terminal.KittyKeyboardActive)
@@ -1002,7 +1044,7 @@ namespace Iciclecreek.Terminal
             // A key-down for a key already held is the OS repeating it. Add returns false when the
             // entry was already there, which is exactly that question.
             if (eventType == XT.Input.KittyKeyboardEventType.Press
-                && !_keysHeld.Add((e.PhysicalKey, e.Key)))
+                && !_keysHeld.Add(HeldKey(original, e)))
             {
                 eventType = XT.Input.KittyKeyboardEventType.Repeat;
             }
@@ -1020,9 +1062,9 @@ namespace Iciclecreek.Terminal
                 //
                 // Consumed rather than passed on, which is the same answer the press got: the host
                 // dealt with this keystroke, and both halves of it belong to the host.
-                if (!_keysHeld.Remove((e.PhysicalKey, e.Key)))
+                if (!_keysHeld.Remove(HeldKey(original, e)))
                 {
-                    e.Handled = true;
+                    original.Handled = true;
                     return true;
                 }
             }
@@ -1036,7 +1078,13 @@ namespace Iciclecreek.Terminal
                                                   _terminal.Options.MacOptionIsMeta)
                 : _terminal.GenerateKittyKeyInput(ev, eventType);
 
-            e.Handled = true;
+            if (eventType == XT.Input.KittyKeyboardEventType.Release)
+                original.Handled = true;
+            else
+            {
+                ClaimKey(original);
+                _pendingReplaceKeys = string.Empty;
+            }
 
             // Backspace and Delete over a selection remove the SELECTION, not one character beyond
             // it, so for those two the deletion replaces the key's own sequence instead of preceding
