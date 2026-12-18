@@ -76,6 +76,7 @@ namespace Iciclecreek.Terminal
         /// Holds the paste until the returned object is disposed, for a handler that awaits something. Each
         /// call needs its own dispose; disposing one twice counts once.
         /// </summary>
+        [return: Patina.Owned]
         public IDisposable GetDeferral()
         {
             lock (_gate)

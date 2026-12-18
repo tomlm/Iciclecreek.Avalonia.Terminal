@@ -20,7 +20,7 @@ namespace Iciclecreek.Terminal.Skia
     {
         private int _refs = 1;
 
-        public SharedSkImage(SKImage image) => Image = image;
+        public SharedSkImage([Patina.Owns] SKImage image) => Image = image;
 
         public SKImage Image { get; }
 
@@ -69,6 +69,7 @@ namespace Iciclecreek.Terminal.Skia
                 texture.Dispose();
         }
 
+        [return: Patina.This]
         public SharedSkImage AddRef()
         {
             Interlocked.Increment(ref _refs);
