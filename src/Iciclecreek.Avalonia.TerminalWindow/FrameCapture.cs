@@ -43,6 +43,11 @@ namespace Iciclecreek.Terminal
         /// </summary>
         public long Generation;
 
+        public (int Column, int AbsoluteRow) Caret;
+        public bool CursorVisible;
+        public bool IsAlternate;
+        public bool TopPrompt, BottomPrompt;
+
         /// <summary>The line for an absolute buffer index, or null when the live line must serve.</summary>
         public BufferLine? LineAt(int absolute)
         {
@@ -123,6 +128,13 @@ namespace Iciclecreek.Terminal
                     ? buffer.GetLine(absolute)
                     : null;
 
+                // CopyFrom need not carry shell marks. Keep the edge decisions with
+                // the frame while this thread still owns the lines.
+                if (row == 0)
+                    slot.TopPrompt = TerminalView.HasPrompt(live);
+                if (row == rows - 1)
+                    slot.BottomPrompt = TerminalView.HasPrompt(live);
+
                 // The rows the snapshot renderer already declines, for the same reasons: a sized
                 // run and a doubled row carry state the consumers resolve against the live line.
                 // Null sends the renderer to the live line, which is exactly what happens for
@@ -163,6 +175,9 @@ namespace Iciclecreek.Terminal
             slot.StartLine = start;
             slot.Cols = cols;
             slot.Generation = generation;
+            slot.Caret = (buffer.X, buffer.YBase + buffer.Y);
+            slot.CursorVisible = terminal.CursorVisible;
+            slot.IsAlternate = terminal.IsAlternateBufferActive;
 
             Volatile.Write(ref _published, slot);
         }

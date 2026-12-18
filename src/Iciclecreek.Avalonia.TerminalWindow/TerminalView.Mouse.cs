@@ -249,6 +249,17 @@ namespace Iciclecreek.Terminal
                     ClearHoveredUrl();
 
                     int viewportRow = row;
+                    Rect? dragClip = null;
+                    if (CellColors.PaddingFill is { } fill)
+                    {
+                        var inner = PaddingEdges.VisibleGrid(this, fill, _terminal.Rows, RenderScale,
+                            out int left, out int right, out int top, out int bottom);
+                        if (inner.Width <= Math.Max(0, GutterWidth - inner.Left) || inner.Height <= 0)
+                            return;
+                        dragClip = inner;
+                        col = Math.Clamp(col, left, right);
+                        viewportRow = Math.Clamp(row, top, bottom);
+                    }
                     if (_pendingSelectionStart.HasValue)
                     {
                         // First movement after a single click — now actually start the selection.
@@ -267,7 +278,7 @@ namespace Iciclecreek.Terminal
                     // is not on screen -- which is what dragging past an edge means in every other
                     // text surface. Without it the drag pinned itself to the edge row and the user
                     // had to let go, scroll, and start again.
-                    ScrollForDragAt(point.Y);
+                    ScrollForDragAt(point.Y, dragClip);
 
                     RequestPaint();
                     e.Handled = true;
@@ -338,13 +349,13 @@ namespace Iciclecreek.Terminal
         /// pointer keeps producing events while it is held outside the control, so the view keeps
         /// creeping, and it stops the moment the pointer comes back inside.
         /// </remarks>
-        private void ScrollForDragAt(double y)
+        private void ScrollForDragAt(double y, Rect? clip)
         {
             if (_charHeight <= 0)
                 return;
 
-            int delta = y < 0 ? -1
-                      : y > _terminal.Rows * _charHeight ? 1
+            int delta = y < (clip?.Top ?? 0) ? -1
+                      : y > (clip?.Bottom ?? _terminal.Rows * _charHeight) ? 1
                       : 0;
 
             if (delta == 0)
