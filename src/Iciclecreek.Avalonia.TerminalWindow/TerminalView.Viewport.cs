@@ -64,6 +64,45 @@ namespace Iciclecreek.Terminal
                 ViewportY = max;
         }
 
+        private (long Top, (BufferLine? Line, long Version)[]? Rows)? _normalReturn;
+
+        // Called synchronously by the parser. A single read can restore the normal screen
+        // and immediately print on it, before the UI even sees the buffer change.
+        private void NoteNormalReturn()
+        {
+            // Keep the first baseline if the read switches screens more than once.
+            if (_normalReturn != null)
+                return;
+
+            var buffer = _terminal.Buffer;
+            _followBottom = _autoScroll && buffer.IsAtBottom;
+            (BufferLine? Line, long Version)[]? rows = null;
+            if (_autoScroll && !_followBottom && _scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Output))
+            {
+                // A bare restore also moves the cursor. Check live rows, not cursor motion
+                // or the parked viewport, for writes or scrolling after the switch.
+                rows = new (BufferLine?, long)[_terminal.Rows];
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    var line = buffer.GetLine(buffer.YBase + i);
+                    rows[i] = (line, line?.Version ?? 0);
+                }
+            }
+            _normalReturn = (buffer.TrimmedLines + buffer.ViewportY, rows);
+        }
+
+        private bool LiveRowsChanged((BufferLine? Line, long Version)[] rows)
+        {
+            var buffer = _terminal.Buffer;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var line = buffer.GetLine(buffer.YBase + i);
+                if (line != rows[i].Line || (line?.Version ?? 0) != rows[i].Version)
+                    return true;
+            }
+            return false;
+        }
+
         private (int Max, int Y, bool Alternate, long Top) BeginOutput()
         {
             // Sampled BEFORE the write. Ordering is the subtle part: once _terminal.Write has run
@@ -71,6 +110,7 @@ namespace Iciclecreek.Terminal
             // not-following and the terminal stops following its own output.
 
             // Use the emulator's current screen. The UI property follows a buffer switch asynchronously.
+            _normalReturn = null;
             bool alternate = _terminal.IsAlternateBufferActive;
             _followBottom = alternate || (_autoScroll && _terminal.Buffer.IsAtBottom);
             var y = _terminal.Buffer.ViewportY;
@@ -79,11 +119,20 @@ namespace Iciclecreek.Terminal
 
         private void ApplyOutputScroll(long top, bool wasAlternate)
         {
-            if (wasAlternate || _terminal.IsAlternateBufferActive)
+            var restored = _normalReturn;
+            _normalReturn = null;
+            if (_terminal.IsAlternateBufferActive || (wasAlternate && restored == null))
             {
                 // Never carry the alternate screen's position back to the normal buffer.
                 _followBottom = _terminal.IsAlternateBufferActive || (_autoScroll && _terminal.Buffer.IsAtBottom);
                 return;
+            }
+
+            if (restored is { } normal)
+            {
+                top = normal.Top;
+                if (normal.Rows != null && !LiveRowsChanged(normal.Rows))
+                    return;
             }
 
             // The emulator itself advances a viewport at the bottom, so disabling auto-scroll
@@ -705,6 +754,7 @@ namespace Iciclecreek.Terminal
         {
             base.OnAttachedToVisualTree(e);
             AddHandler(PointerReleasedEvent, ObserveHandledRelease, RoutingStrategies.Bubble, handledEventsToo: true);
+            AddHandler(PointerMovedEvent, ObserveHandledRelease, RoutingStrategies.Bubble, handledEventsToo: true);
 
             _windowInfoSource = TopLevel.GetTopLevel(this);
             if (_windowInfoSource is WindowBase window)
@@ -718,6 +768,7 @@ namespace Iciclecreek.Terminal
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
             RemoveHandler(PointerReleasedEvent, ObserveHandledRelease);
+            RemoveHandler(PointerMovedEvent, ObserveHandledRelease);
             base.OnDetachedFromVisualTree(e);
 
             // The last answers stay published: a view out of the tree (a hidden tab) still gets

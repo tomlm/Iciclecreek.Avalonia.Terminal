@@ -10,6 +10,114 @@ namespace Iciclecreek.Terminal.Tests;
 public class ScrollToBottomTriggerTests
 {
     [AvaloniaTest]
+    public void Win32_commit_stays_with_its_session_when_following_reenters_the_view()
+    {
+        using var session = new Session(Keystroke);
+        var view = session.View;
+        view.Terminal.Write("\x1b[?9001h");
+        view.ScrollToTop();
+        var original = view.SessionId;
+        Stream? writer = null;
+        view.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TerminalView.ViewportYProperty && view.SessionId == original)
+            {
+                var connection = view.DetachConnection()!;
+                writer = connection.WriterStream;
+                view.AttachConnection(connection);
+            }
+        };
+        session.Type("é");
+        Assert.That(view.SessionId, Is.Not.EqualTo(original));
+        Assert.That(writer!.Length, Is.Zero);
+        Assert.That(session.Input, Is.Empty);
+    }
+
+    [AvaloniaTest]
+    [TestCase(Keystroke, true, true)]
+    [TestCase(Output, true, false)]
+    [TestCase(Keystroke, false, false)]
+    public void Win32_text_commits_follow_the_keystroke_policy_once(
+        ScrollToBottomTriggers triggers, bool autoScroll, bool jump)
+    {
+        using var session = new Session(triggers);
+        var view = session.View;
+        view.Terminal.Write("\x1b[?9001h");
+        view.AutoScrollToBottom = autoScroll;
+        var parked = view.MaxScrollback - 10;
+        view.ViewportY = parked;
+        session.Type("é");
+        Assert.That(session.Input, Is.EqualTo("\x1b[231;0;233;1;0;1_\x1b[231;0;233;0;0;1_"));
+        Assert.That(view.ViewportY, Is.EqualTo(jump ? view.MaxScrollback : parked));
+
+        session.Press(Key.A);
+        var sent = session.Input;
+        Assert.That(sent, Does.Contain("\x1b[65;"));
+        view.ViewportY = parked;
+        session.Type("a");
+        Assert.That(view.ViewportY, Is.EqualTo(parked), "a duplicate is not a new keystroke");
+        Assert.That(session.Input, Is.EqualTo(sent));
+    }
+
+    [AvaloniaTest]
+    [TestCase("together", Output, true, true)]
+    [TestCase("twice", Output, true, true)]
+    [TestCase("separate", Output, true, true)]
+    [TestCase("split", Output, true, true)]
+    [TestCase("bare", Output, true, false)]
+    [TestCase("bare-split", Output, true, false)]
+    [TestCase("together", Keystroke, true, false)]
+    [TestCase("together", Output, false, false)]
+    public async Task Normal_output_after_alternate_exit_obeys_policy(
+        string delivery, ScrollToBottomTriggers triggers, bool autoScroll, bool jump)
+    {
+        using var session = new Session(triggers);
+        var view = session.View;
+        view.AutoScrollToBottom = autoScroll;
+        var parked = view.MaxScrollback - 10;
+        view.ViewportY = parked;
+        await session.Push("\x1b[?1049halternate");
+        Assert.That(view.Terminal.IsAlternateBufferActive, Is.True);
+        var exit = "\x1b[?1049l";
+        if (delivery is "split" or "bare-split")
+        {
+            await session.Push(exit[..^1]);
+            exit = exit[^1..];
+        }
+        if (delivery == "separate")
+        {
+            await session.Push(exit);
+            Assert.That(view.ViewportY, Is.EqualTo(parked));
+            exit = "";
+        }
+        var bare = delivery is "bare" or "bare-split";
+        var after = delivery == "twice" ? "\x1b[?1049h\x1b[?1049l" : "";
+        await session.Push(exit + (bare ? "" : "normal") + after);
+        Assert.That(view.Terminal.IsAlternateBufferActive, Is.False);
+        if (!bare)
+        {
+            var buffer = view.Terminal.Buffer;
+            Assert.That(buffer.GetLine(buffer.YBase + buffer.Y)!.TranslateToString(true), Does.Contain("normal"));
+        }
+        Assert.That(view.ViewportY, Is.EqualTo(jump ? view.MaxScrollback : parked));
+        Assert.That(view.IsFollowingTail, Is.EqualTo(jump));
+    }
+
+    [AvaloniaTest]
+    public async Task Disabled_follow_uses_the_normal_top_when_exit_and_scroll_share_a_read()
+    {
+        using var session = new Session(Output);
+        var view = session.View;
+        view.AutoScrollToBottom = false;
+        var top = view.MaxScrollback;
+        await session.Push("\x1b[?1049h");
+        await session.Push("\x1b[?1049lmore\r\n");
+        Assert.That(view.MaxScrollback, Is.GreaterThan(top));
+        Assert.That(view.ViewportY, Is.EqualTo(top));
+        Assert.That(view.IsFollowingTail, Is.False);
+    }
+
+    [AvaloniaTest]
     [TestCase("pending")]
     [TestCase("returned")]
     [TestCase("arrived")]

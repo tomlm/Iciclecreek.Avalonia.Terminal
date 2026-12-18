@@ -134,10 +134,10 @@ public partial class TerminalView
             (_strokes ??= new())[id] = new Stroke(handler!, result);
         else if (stroke.Press is { } press)
         {
-            if (result is not { } next || next.Key != press.Key)
-                result = press;
-            else
-                result = next with { KeySymbol = press.KeySymbol };
+            // A null release cannot defer a key already sent. Use the physical
+            // release modifiers in that case, even if the press added a modifier.
+            var modifiers = result?.KeyModifiers ?? (input.IsKeyUp ? input.KeyModifiers : press.KeyModifiers);
+            result = press with { KeyModifiers = modifiers };
         }
 
         if (result is not { } effective)
