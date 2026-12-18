@@ -43,7 +43,8 @@ namespace Iciclecreek.Terminal
         /// terminal that only sometimes agrees to scroll. The whole rect is an input surface — click-to-focus,
         /// selection drags and the wheel all depend on it.
         /// </summary>
-        public bool HitTest(Point point) => new Rect(Bounds.Size).Contains(point);
+        public bool HitTest(Point point) => new Rect(Bounds.Size).Contains(point)
+            && (CellColors.PaddingFill is not { } fill || fill.InnerClip.Contains(point));
 
         private XT.Terminal _terminal;
 
@@ -457,7 +458,9 @@ namespace Iciclecreek.Terminal
             GlyphRun? Glyphs = null,
             IBrush? Foreground = null,
             int[]? Blocks = null,
-            XT.Graphics.SixelStrip? Strip = null)
+            XT.Graphics.SixelStrip? Strip = null,
+            IconLayout? Icon = null,
+            IBrush? HighlightBackground = null)
         {
             /// <summary>Whether this run draws a picture rather than text.</summary>
             public bool IsImage => Placement is not null && Image is not null;
@@ -481,6 +484,8 @@ namespace Iciclecreek.Terminal
             /// which is what lets it live in the cache while the line scrolls.
             /// </summary>
             public Geometry? UnderlineGeometry { get; set; }
+
+            public DrawingGroup? GlyphOutlines { get; set; }
 
             /// <summary>
             /// The underline's pen, immutable, with the dash pattern's phase-lock baked into its
@@ -597,8 +602,9 @@ namespace Iciclecreek.Terminal
         /// A font that has no W is not one the grid came from: the headless platform's stand-in maps
         /// nothing at all, and taking it at its word put every cell in a run of its own.
         /// </remarks>
-        private global::Avalonia.Media.Fonts.Tables.Cmap.CharacterToGlyphMap? PrimaryGlyphMap(FontStyle style, FontWeight weight)
-            => GlyphTypefaceFor(style, weight)?.CharacterToGlyphMap is { } map && map.TryGetGlyph('W', out var w) && w != 0
+        private global::Avalonia.Media.Fonts.Tables.Cmap.CharacterToGlyphMap? PrimaryGlyphMap(Typeface face)
+            => GlyphTypefaceFor(face)?.CharacterToGlyphMap is { } map
+                && (face.FontFamily != FontFamily || (map.TryGetGlyph('W', out var w) && w != 0))
                 ? map
                 : null;
 
@@ -637,8 +643,8 @@ namespace Iciclecreek.Terminal
         /// <summary>Distance from a run's top edge to its baseline, at the current font.</summary>
         private double _baseline;
 
-        /// <summary>Glyph typefaces by style and weight, so the font manager is asked once each.</summary>
-        private readonly Dictionary<(FontStyle Style, FontWeight Weight), GlyphTypeface?> _glyphTypefaces = new();
+        /// <summary>Glyph typefaces by selected face, including mapped families and stretch.</summary>
+        private readonly Dictionary<Typeface, GlyphTypeface?> _glyphTypefaces = new();
 
         /// <summary>
         /// The font and glyph that draw a codepoint the primary font lacks, by codepoint, style and
@@ -779,6 +785,15 @@ namespace Iciclecreek.Terminal
                 nameof(CellHeightAdjustment),
                 defaultValue: CellSizeAdjustment.None);
 
+        /// <summary>Optional drawing adjustments. Replacing the settings repaints without resizing the grid.</summary>
+        public static readonly StyledProperty<TerminalDrawingMetrics> DrawingMetricsProperty =
+            AvaloniaProperty.Register<TerminalView, TerminalDrawingMetrics>(nameof(DrawingMetrics), TerminalDrawingMetrics.Default,
+                coerce: (_, value) => value ?? TerminalDrawingMetrics.Default);
+
+        /// <summary>Draw even a focused block cursor as an outline. Other cursor styles are unchanged.</summary>
+        public static readonly StyledProperty<bool> HollowBlockCursorProperty =
+            AvaloniaProperty.Register<TerminalView, bool>(nameof(HollowBlockCursor));
+
         public static readonly StyledProperty<TextDecorationLocation?> TextDecorationsProperty =
             AvaloniaProperty.Register<TerminalView, TextDecorationLocation?>(
                 nameof(TextDecorations),
@@ -798,6 +813,13 @@ namespace Iciclecreek.Terminal
             AvaloniaProperty.Register<TerminalView, IBrush>(
                 nameof(SelectionBrush),
                 defaultValue: new SolidColorBrush(Color.FromArgb(128, 0, 120, 215)));
+
+        /// <summary>Optional highlight, cursor text and explicit background colours.</summary>
+        public static readonly StyledProperty<TerminalCellColors> CellColorsProperty =
+            AvaloniaProperty.Register<TerminalView, TerminalCellColors>(
+                nameof(CellColors),
+                defaultValue: new TerminalCellColors(),
+                coerce: (_, value) => value ?? new TerminalCellColors());
 
         public static readonly StyledProperty<string> ProcessProperty =
             AvaloniaProperty.Register<TerminalView, string>(
@@ -1031,7 +1053,7 @@ namespace Iciclecreek.Terminal
         /// nothing to substitute — most — have a null alphabet and decline nothing, so they keep the
         /// fast path everywhere.
         /// </summary>
-        private bool FeaturesWantShaping(string text, FontStyle style, FontWeight weight)
+        private bool FeaturesWantShaping(string text, Typeface face)
         {
             var shaping = _shaping;
             if (!shaping.Wanted)
@@ -1045,8 +1067,7 @@ namespace Iciclecreek.Terminal
             // and the next frame rebuilds with the answer. A null answer changes nothing and never
             // calls back.
             var known = LigatureProbe.TryGetAlphabet(
-                new Typeface(FontFamily, style, weight),
-                shaping.Probe,
+                face, shaping.Probe,
                 _onLigatureAlphabetKnown ??= _ => global::Avalonia.Threading.Dispatcher.UIThread.Post(InvalidateRunCaches),
                 out var alphabet);
 
@@ -1793,10 +1814,13 @@ namespace Iciclecreek.Terminal
                 FontWeightProperty,
                 CellWidthAdjustmentProperty,
                 CellHeightAdjustmentProperty,
+                DrawingMetricsProperty,
+                HollowBlockCursorProperty,
                 TextDecorationsProperty,
                 ForegroundProperty,
                 BackgroundProperty,
                 SelectionBrushProperty,
+                CellColorsProperty,
                 BufferSizeProperty,
                 ViewportYProperty,
                 ZoomProperty,
@@ -2422,6 +2446,20 @@ namespace Iciclecreek.Terminal
             set => SetValue(CellHeightAdjustmentProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.DrawingMetricsProperty"/>
+        public TerminalDrawingMetrics DrawingMetrics
+        {
+            get => GetValue(DrawingMetricsProperty);
+            set => SetValue(DrawingMetricsProperty, value);
+        }
+
+        /// <inheritdoc cref="TerminalView.HollowBlockCursorProperty"/>
+        public bool HollowBlockCursor
+        {
+            get => GetValue(HollowBlockCursorProperty);
+            set => SetValue(HollowBlockCursorProperty, value);
+        }
+
         /// <summary>
         /// Gets or sets the text decoration locations applied to terminal text.
         /// </summary>
@@ -2456,6 +2494,13 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(SelectionBrushProperty);
             set => SetValue(SelectionBrushProperty, value);
+        }
+
+        /// <inheritdoc cref="CellColorsProperty"/>
+        public TerminalCellColors CellColors
+        {
+            get => GetValue(CellColorsProperty);
+            set => SetValue(CellColorsProperty, value);
         }
 
         /// <summary>
@@ -2727,6 +2772,12 @@ namespace Iciclecreek.Terminal
             if (change.Property == CellPixelSizeProperty)
                 PublishCellPixelSize();
 
+            if (change.Property == DrawingMetricsProperty)
+            {
+                _drawingMetrics = DrawingMetrics;
+                InvalidateRunCaches();
+            }
+
             // Mirrored before the guard for the same reason as AutoScrollToBottom; the caches it would
             // invalidate do not exist yet either.
             if (change.Property == DrawBlockGlyphsProperty)
@@ -2734,6 +2785,15 @@ namespace Iciclecreek.Terminal
                 _drawBlockGlyphs = change.GetNewValue<bool>();
                 if (_terminal is not null)
                     InvalidateRunCaches();
+            }
+
+            if (change.Property == FontOptionsProperty || change.Property == FontFamilyProperty)
+            {
+                _fontOptions = FontOptions;
+                _cellFaces.Clear();
+                _glyphTypefaces.Clear();
+                _fallbackGlyphs.Clear();
+                InvalidateRunCaches();
             }
 
             // And the shaping settings, which runs read rather than the properties: set from an object
@@ -4526,7 +4586,7 @@ namespace Iciclecreek.Terminal
         /// would otherwise fill straight over the glyph's lower half.
         /// </summary>
         private readonly record struct SizedBlockDraw(
-            XT.Buffer.BufferLine Line, XT.Buffer.LineSizedRun Run, double StartYPos, double RowHeight);
+            XT.Buffer.BufferLine Line, XT.Buffer.LineSizedRun Run, double StartYPos, double RowHeight, int ScreenY);
 
         private readonly List<SizedBlockDraw> _sizedBlockDraws = new();
 
@@ -4552,10 +4612,13 @@ namespace Iciclecreek.Terminal
         /// Reads one row into runs. Reads ONLY -- see <see cref="CollectLineRuns"/> for why nothing here
         /// may paint or publish.
         /// </summary>
-        private List<CachedTextRun> BuildLineRuns(BufferLine line, double startYPos, double rowHeight,
-                                                  out bool hasSizedRuns)
+        private FontRuns BuildLineRuns(BufferLine line, double startYPos, double rowHeight,
+                                                  int screenY, Highlight[]? highlights,
+                                                  int caret, bool checkEdge, out bool hasSizedRuns)
         {
-            var textRuns = new List<CachedTextRun>();
+            var textRuns = new FontRuns(_fontRevision, caret);
+            if (checkEdge)
+                textRuns.HasPowerline = false;
 
             // The line's own runs, back to front. Every picture on the line is already one run per
             // line, so there is nothing to collect and nothing to coalesce -- the emulator's storage
@@ -4594,7 +4657,7 @@ namespace Iciclecreek.Terminal
 
                 if (hasSizedRuns && line.TryGetSizedRunAt(x, out var sizedRun) && sizedRun.Covers(x))
                 {
-                    _sizedBlockDraws.Add(new SizedBlockDraw(line, sizedRun, startYPos, rowHeight));
+                    _sizedBlockDraws.Add(new SizedBlockDraw(line, sizedRun, startYPos, rowHeight, screenY));
                     x = sizedRun.EndColumn;
                     continue;
                 }
@@ -4605,6 +4668,9 @@ namespace Iciclecreek.Terminal
                 int runStartX = 0;
                 int[]? blocks = null;
                 bool fallbackRun = false;
+                var mapped = MappedFamily(cell.CodePoint);
+                var face = CellFace(cell, mapped);
+                bool icon = LimitIcon(cell);
                 var runHasBackdrop = CoveredByBackdrop(painted, x, x + Math.Max(1, cell.Width));
 
                 // Cells under a Sixel are drawn like any others, as xterm draws them: the picture goes
@@ -4649,12 +4715,12 @@ namespace Iciclecreek.Terminal
 
                     // Block characters get runs of their own, drawn as rectangles rather than shaped --
                     // see BlockGlyphs. A run is all one or all the other.
-                    var blockRun = IsBlockCell(cell);
+                    var blockRun = mapped is null && IsBlockCell(cell);
 
                     // And a cell the primary font cannot draw gets a run of ONE -- see NeedsFallback.
                     // Every cell of a run shares its attributes, so the run's first cell names the
                     // typeface all of them would be drawn in.
-                    var primaryMap = blockRun ? null : PrimaryGlyphMap(cell.GetFontStyle(), cell.GetFontWeight());
+                    var primaryMap = blockRun ? null : PrimaryGlyphMap(face);
                     fallbackRun = !blockRun && NeedsFallback(cell, primaryMap);
                     var blockCodePoints = _runBlockCodePoints;
                     blockCodePoints.Clear();
@@ -4678,8 +4744,13 @@ namespace Iciclecreek.Terminal
                             // coverage changes so suppressing that fill affects only columns with a
                             // negative-z picture behind them, not every same-style cell beside it.
                             || CoveredByBackdrop(painted, x, x + 1) != runHasBackdrop
+                            || (highlights != null && highlights[x] != highlights[runStartX])
+                            || (highlights != null && x > runStartX && currentCell.ClusterId != 0
+                                && GraphemeRuns.ContinuesIntoNextCell(currentCell.Content))
                             || (hasSizedRuns && line.TryGetSizedRunAt(x, out _))
-                            || IsBlockCell(currentCell) != blockRun
+                            || (x > runStartX && FontBoundary(currentCell, mapped, face, x, caret))
+                            || (mapped is null && IsBlockCell(currentCell)) != blockRun
+                            || (x > runStartX && (icon || (currentCell.CodePoint >= 0xE000 && LimitIcon(currentCell))))
                             || (!blockRun && x > runStartX && (fallbackRun || NeedsFallback(currentCell, primaryMap))))
                             break;
 
@@ -4726,8 +4797,12 @@ namespace Iciclecreek.Terminal
                 // people. Applies to both branches: ❤️‍🔥 starts in a width-1 cell and continues into a wide one.
                 // A block run has no clusters to complete: every one of its cells was checked to hold a
                 // lone block codepoint.
+                int beforeJoin = x;
                 if (blocks is null)
                     text = GraphemeRuns.AbsorbJoinedCells(line, _terminal.Cols, cell, text, ref x, ref cellCount);
+
+                if (checkEdge && HasPowerline(text))
+                    textRuns.HasPowerline = true;
 
                 var background = cell.GetBackgroundBrush(_palette, this.Background);
                 var foreground = cell.GetForegroundBrush(_palette, this.Foreground, _boldIsBright, faintOpacity: 1.0);
@@ -4772,6 +4847,17 @@ namespace Iciclecreek.Terminal
                 // Applied AFTER the swaps above -- see ApplyConceal, where the ordering is the
                 // substance of it rather than a detail.
                 // Faint after the swaps too: it dims the glyph, never the fill. See ApplyFaint.
+                IBrush? highlight = null;
+                if (highlights != null)
+                {
+                    // A legacy split ZWJ sequence still shapes as one glyph.
+                    // Selection outranks search on any absorbed component.
+                    var kind = highlights[runStartX];
+                    for (int i = beforeJoin; i < Math.Min(x, line.Length); i++)
+                        if (highlights[i] > kind)
+                            kind = highlights[i];
+                    highlight = HighlightBrush(kind, ref foreground, background);
+                }
                 foreground = cell.ApplyFaint(foreground, _faintOpacity);
                 foreground = cell.ApplyConceal(foreground);
                 foreground = cell.ApplyBlinkPhase(foreground, this._cursorBlinkOn);
@@ -4809,6 +4895,7 @@ namespace Iciclecreek.Terminal
                 // and a decoration is one of those, because that is set on the FormattedText.
                 GlyphRun? glyphs = null;
                 FormattedText? formattedText = null;
+                IconLayout? iconLayout = null;
                 if (blocks is null
                     && (!IsBlankRun(text) || underlineStyle != XT.Common.UnderlineStyle.None || td != null))
                 {
@@ -4817,19 +4904,22 @@ namespace Iciclecreek.Terminal
                     if (td == null)
                     {
                         if (fallbackRun)
-                            glyphs = TryBuildFallbackGlyphRun(cell.CodePoint, text, style, weight);
-                        else if (!FeaturesWantShaping(text, style, weight))
-                            glyphs = TryBuildGlyphRun(text, cellCount, style, weight);
+                            glyphs = TryBuildFallbackGlyphRun(cell.CodePoint, text, style, weight, face);
+                        else if (!FeaturesWantShaping(text, face))
+                            glyphs = TryBuildGlyphRun(text, cellCount, face);
                     }
                     if (glyphs is null)
                     {
-                        var typeface = new Typeface(FontFamily, style, weight);
                         formattedText = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                                                          typeface, EffectiveFontSize, foreground);
+                                                          face, EffectiveFontSize, foreground);
                         ApplyFontFeatures(formattedText);
-                        if (td != null)
+                        if (icon)
+                            iconLayout = LayoutIcon(null, formattedText, td, cellCount, face, foreground);
+                        if (td != null && iconLayout is null)
                             formattedText.SetTextDecorations(td);
                     }
+                    else if (icon)
+                        iconLayout = LayoutIcon(glyphs, null, null, cellCount, default, foreground);
                 }
 
                 // A cell that carries no background of its own and was not swapped paints nothing, leaving
@@ -4860,7 +4950,7 @@ namespace Iciclecreek.Terminal
                 var run = new CachedTextRun(formattedText, runStartX, cellCount, fill,
                                             Glyphs: glyphs, Foreground: foreground,
                                             UnderlineStyle: underlineStyle, UnderlineBrush: underlineBrush,
-                                            Blocks: blocks);
+                                            Blocks: blocks, Icon: iconLayout, HighlightBackground: highlight);
                 textRuns.Add(run);
 
 

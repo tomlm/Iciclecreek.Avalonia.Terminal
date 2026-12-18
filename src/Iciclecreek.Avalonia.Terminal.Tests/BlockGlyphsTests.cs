@@ -173,7 +173,7 @@ public class BlockGlyphsTests
         Assert.That(BlockGlyphs.TryGet(0x250F, out var heavyCorner), Is.True);             // ┏
         Assert.That(heavyCorner, Is.EquivalentTo(new[]
         {
-            new BlockGlyphs.Shape(9, 9, 24, 15), new BlockGlyphs.Shape(9, 9, 15, 24),
+            new BlockGlyphs.Shape(9, 9, 24, 15), new BlockGlyphs.Shape(9, 9, 15, 24) { VerticalStroke = true },
         }), "heavy arms six units wide, overlapping at the corner");
 
         Assert.That(BlockGlyphs.TryGet(0x2551, out var doubleVertical), Is.True);          // ║

@@ -34,6 +34,18 @@ namespace Iciclecreek.Terminal
 
     public partial class TerminalView
     {
+        private RowDraw DrawnRowAt(int screenY)
+        {
+            if ((uint)screenY < _rowDraws.Count && _rowDraws[screenY].ScreenY == screenY)
+                return _rowDraws[screenY];
+
+            // A disappearing scrollback row can leave a gap in the draw list.
+            foreach (var row in _rowDraws)
+                if (row.ScreenY == screenY)
+                    return row;
+            return default;
+        }
+
         /// <summary>
         /// Paints the hits on the rows the viewport is showing.
         /// </summary>
@@ -50,9 +62,17 @@ namespace Iciclecreek.Terminal
             for (var screenY = 0; screenY < _terminal.Rows; screenY++)
             {
                 var absoluteRow = viewportY + screenY;
-                var cellScale = RowCellScale(absoluteRow);
-                foreach (var hit in _search.HitsOnRow(absoluteRow))
+                var hits = _search.HitsOnRow(absoluteRow);
+                if (hits.IsEmpty)
+                    continue;
+                var row = DrawnRowAt(screenY);
+                var line = row.Line ?? LiveLineAt(_terminal.Buffer, absoluteRow);
+                var attribute = row.Line != null ? row.Attribute : line?.LineAttribute ?? LineAttribute.Normal;
+                var cellScale = attribute == LineAttribute.Normal ? 1 : 2;
+                foreach (var hit in hits)
                 {
+                    if (SearchColors(hit.MatchId) != default)
+                        continue;
                     var brush = hit.MatchId == _currentMatchId ? SearchCurrentBrush : SearchHighlightBrush;
                     if (brush is null)
                         continue;
@@ -66,17 +86,33 @@ namespace Iciclecreek.Terminal
                     // them: each is drawn twice as wide, so the same count would reach twice the
                     // width. Clamping to Cols and then scaling would put the right edge of a hit at
                     // the far end of a control twice as wide as this one.
-                    var visibleCols = (int)(_terminal.Cols / cellScale);
+                    var visibleCols = _terminal.Cols / cellScale;
 
                     if (!ClampSpanToGrid(hit.Column, hit.EndColumn, visibleCols,
                                          out var startCol, out var endCol))
                         continue;
 
-                    var x1 = Snap(startCol * _charWidth * cellScale, scale);
-                    var x2 = Snap(endCol * _charWidth * cellScale, scale);
-                    var y1 = Snap(screenY * _charHeight, scale);
-                    var y2 = Snap((screenY + 1) * _charHeight, scale);
-                    context.FillRectangle(brush, new Rect(x1, y1, Math.Max(0, x2 - x1), Math.Max(0, y2 - y1)));
+                    // A custom selection was already painted under its glyphs. Keep the legacy
+                    // search overlay off those cells, including a partially selected hit.
+                    if (_cellColors.Selection != default && SelectedColumns(absoluteRow, visibleCols,
+                        line, out int left, out int right))
+                    {
+                        Fill(startCol, Math.Min(endCol, left));
+                        Fill(Math.Max(startCol, right + 1), endCol);
+                    }
+                    else
+                        Fill(startCol, endCol);
+
+                    void Fill(int start, int end)
+                    {
+                        if (start >= end)
+                            return;
+                        var x1 = Snap(start * _charWidth * cellScale, scale);
+                        var x2 = Snap(end * _charWidth * cellScale, scale);
+                        var y1 = Snap(screenY * _charHeight, scale);
+                        var y2 = Snap((screenY + 1) * _charHeight, scale);
+                        context.FillRectangle(brush, new Rect(x1, y1, Math.Max(0, x2 - x1), Math.Max(0, y2 - y1)));
+                    }
                 }
             }
         }
@@ -168,6 +204,7 @@ namespace Iciclecreek.Terminal
         /// <summary>Drops every cached run, so the next frame resolves its brushes again.</summary>
         private void InvalidateRunCaches()
         {
+            _fontRevision++;
             if (_terminal == null)
                 return;
 
@@ -347,10 +384,47 @@ namespace Iciclecreek.Terminal
                     _terminal.ReverseVideo ? _palette.Foreground : _palette.Background));
             }
 
-            if (surface is not null)
-                context.FillRectangle(surface, new Rect(Bounds.Size));
+            // Use the terminal buffer's ViewportY to determine what to render
+            int viewportY = _terminal.Buffer.ViewportY;
+            BeginCellColors(viewportY);
+            int viewportLines = _terminal.Rows;
+            int endLine = Math.Min(_terminal.Buffer.Length, viewportY + viewportLines);
 
             var scale = RenderScale;
+            // Adjusted decorations and icon scales are cached in device pixels.
+            if (_drawingScale != scale)
+            {
+                if (_drawingScale > 0 && _drawingMetrics != TerminalDrawingMetrics.Default)
+                    InvalidateRunCaches();
+                _drawingScale = scale;
+            }
+
+            // The frame this render draws from, when one is usable: complete, captured at a frame
+            // boundary, still describing this viewport. Null sends every row to the live buffer,
+            // which is exactly the path that existed before captures did. Pinned for as long as the
+            // NEXT render might replay runs built from it, which the pool accounts for.
+            var capturedFrame = _frameCapture.PinForRender(
+                viewportY, _terminal.Cols, viewportLines,
+                Interlocked.Read(ref _liveWriteGeneration), _atomicUpdate, _bufferWriteInProgress);
+
+            // A keyboard selection has a UI-owned moving edge. Otherwise
+            // cursor drawing and ligature boundaries share the published caret.
+            _renderCaret = capturedFrame != null && !(_kbSelAnchor != null && _terminal.Selection.HasSelection)
+                ? capturedFrame.Caret : CaretPosition;
+            _renderCursorVisible = capturedFrame?.CursorVisible ?? _terminal.CursorVisible;
+
+            var edges = _cellColors.PaddingFill is { } fill
+                ? (_paddingEdges ??= new PaddingEdges()).Begin(this, fill, scale, capturedFrame)
+                : null;
+            RenderGrid(context, surface, capturedFrame, scale, viewportY, endLine, edges);
+            edges?.Paint(this, context, surface, scale);
+        }
+
+        private void RenderGrid(DrawingContext context, IBrush? surface, CapturedFrame? capturedFrame,
+                                double scale, int viewportY, int endLine, PaddingEdges? edges)
+        {
+            using var clip = edges is null ? default : context.PushClip(edges.Inner);
+            PaintSurface(context, surface, capturedFrame, scale);
 
             // The gutter, and the shift that keeps the grid out of it.
             //
@@ -367,20 +441,6 @@ namespace Iciclecreek.Terminal
 
             //Debug.WriteLine("======");
             //Debug.WriteLine(_terminal.Buffer.PrintViewport());
-
-            // Use the terminal buffer's ViewportY to determine what to render
-            int viewportY = _terminal.Buffer.ViewportY;
-            int viewportLines = _terminal.Rows;
-            int startLine = viewportY;
-            int endLine = Math.Min(_terminal.Buffer.Length, startLine + viewportLines);
-
-            // The frame this render draws from, when one is usable: complete, captured at a frame
-            // boundary, still describing this viewport. Null sends every row to the live buffer,
-            // which is exactly the path that existed before captures did. Pinned for as long as the
-            // NEXT render might replay runs built from it, which the pool accounts for.
-            var capturedFrame = _frameCapture.PinForRender(
-                startLine, _terminal.Cols, viewportLines,
-                Interlocked.Read(ref _liveWriteGeneration), _atomicUpdate, _bufferWriteInProgress);
 
             // The picture layer reports afterwards that the backend would not lease a Skia canvas,
             // because there is no way to ask before enqueuing it. Read here, before this frame
@@ -412,8 +472,7 @@ namespace Iciclecreek.Terminal
                         if (anchorRow < 0)
                             break;
 
-                        var anchorLine = anchorRow < _terminal.Buffer.Length
-                            ? _terminal.Buffer.GetLine(anchorRow) : null;
+                        var anchorLine = LiveLineAt(_terminal.Buffer, anchorRow);
                         if (anchorLine is null || !anchorLine.HasSizedRuns)
                             continue;
 
@@ -426,36 +485,19 @@ namespace Iciclecreek.Terminal
                             // this row only if it is taller than the distance up to its anchor.
                             if (run.Rows > above)
                                 _sizedBlockDraws.Add(new SizedBlockDraw(
-                                    anchorLine, run, hangStart, Math.Max(0, hangEnd - hangStart)));
+                                    anchorLine, run, hangStart, Math.Max(0, hangEnd - hangStart), -above));
                         }
                     }
                 }
 
-                for (int y = startLine; y < endLine; y++)
+                for (int y = viewportY; y < endLine; y++)
                 {
-                    // The buffer can SHRINK underneath a render. CSI 3 J — what cmd.exe's `cls` sends —
-                    // discards the entire scrollback, and it arrives on the PTY thread, so the bounds
-                    // captured above can point past the end by the time we reach this line.
-                    //
-                    // This could not happen before: the buffer only ever grew, or dropped a single line at
-                    // a time once it hit capacity, so a stale index stayed valid. A wholesale discard can
-                    // remove hundreds at once. Without this check GetLine throws IndexOutOfRangeException,
-                    // the catch below swallows it, and the REST OF THE FRAME is lost — plus anyone running
-                    // under a debugger gets a first-chance break every time they clear the screen.
-                    //
-                    // Breaking out costs at most one dropped frame: the write that trimmed the buffer
-                    // requests another render, and that one sees consistent bounds.
-                    if (y >= _terminal.Buffer.Length)
-                        break;
-
-                    // The captured row when there is one; the live line for the rows a capture
-                    // cannot represent (pictures, sized runs, doubled lines) and whenever no
-                    // capture is usable at all.
-                    var line = capturedFrame?.LineAt(y) ?? _terminal.Buffer.GetLine(y);
+                    // A pinned row remains valid even if the live scrollback shrank.
+                    var line = capturedFrame?.LineAt(y) ?? LiveLineAt(_terminal.Buffer, y);
                     if (line == null)
                         continue;
 
-                    int screenY = y - startLine;
+                    int screenY = y - viewportY;
 
                     // Calculate Y positions for this screen row
                     var startYPos = Snap(screenY * _charHeight, scale);
@@ -472,7 +514,7 @@ namespace Iciclecreek.Terminal
                     }
                     else
                     {
-                        _rowDraws.Add(PaintRowBackgrounds(context, line, screenY, startYPos, rowHeight, scale));
+                        _rowDraws.Add(PaintRowBackgrounds(context, line, screenY, startYPos, rowHeight, scale, edges));
                     }
                 }
 
@@ -492,7 +534,7 @@ namespace Iciclecreek.Terminal
                     var statusBottom = Snap((_terminal.Rows + 1) * _charHeight, scale);
 
                     _rowDraws.Add(PaintRowBackgrounds(context, statusLine, _terminal.Rows, statusTop,
-                                                      Math.Max(0, statusBottom - statusTop), scale));
+                                                      Math.Max(0, statusBottom - statusTop), scale, edges));
                 }
 
                 // Every row's backgrounds are down; now the text and pictures, in the same order.
@@ -504,16 +546,15 @@ namespace Iciclecreek.Terminal
                 foreach (var row in _rowDraws)
                 {
                     if (row.Runs is null)
-                        RenderDoubleWidthLine(context, row.Line, row.ScreenY, row.StartYPos, row.RowHeight, row.Attribute, scale);
+                        RenderDoubleWidthLine(context, row.Line, row.ScreenY, row.StartYPos, row.RowHeight, row.Attribute, scale, edges);
                     else
                         DrawLineRuns(context, row.Runs, row.StartYPos, row.RowHeight, scale,
-                                     deferFrontImages: true, backgroundsPainted: true);
+                                     deferFrontImages: true, backgroundsPainted: true, highlightOverImages: row.Line.HasImages);
                 }
-                _rowDraws.Clear();
 
                 // OSC 66 blocks, after every row's background and text and before the overlays:
                 // selection and the cursor still draw over scaled text, as they do over plain text.
-                RenderSizedBlocks(context, scale);
+                RenderSizedBlocks(context, scale, edges);
 
                 // Pictures in front of the text, once every row's text -- sized blocks included -- is
                 // down, and still under the overlays.
@@ -526,9 +567,11 @@ namespace Iciclecreek.Terminal
                 RenderHoveredUrl(context, viewportY, scale);
 
                 // Render selection overlay
-                RenderSelection(context, viewportY, scale);
+                if (_cellColors.Selection == default)
+                    RenderSelection(context, viewportY, scale);
 
                 RenderCursor(context, viewportY, scale);
+                _rowDraws.Clear();
 
                 // Render IME preedit (composition) text overlay
                 RenderPreeditText(context, viewportY, scale);
@@ -542,22 +585,36 @@ namespace Iciclecreek.Terminal
         /// <summary>
         /// Renders a normal (single-width, single-height) line.
         /// </summary>
-        private RowDraw PaintRowBackgrounds(DrawingContext context, BufferLine line, int screenY, double startYPos, double rowHeight, double scale)
+        private RowDraw PaintRowBackgrounds(DrawingContext context, BufferLine line, int screenY, double startYPos, double rowHeight, double scale, PaddingEdges? edges)
         {
             // Try to use cached text runs for this line (but not when ReverseVideo mode is active as it affects all cells)
-            var textRuns = !_terminal.ReverseVideo ? line.Cache as List<CachedTextRun> : null;
-
-            textRuns ??= CollectLineRuns(line, startYPos, rowHeight);
+            var highlights = HighlightsFor(line, screenY);
+            var caret = ShapingCaret(screenY);
+            var checkEdge = edges?.CheckRow(screenY, line) == true;
+            var cached = highlights == null ? line.Cache as FontRuns : HighlightedRuns(line, screenY, highlights);
+            var textRuns = cached != null && !_terminal.ReverseVideo
+                && cached.Caret == caret && cached.Revision == _fontRevision
+                && (!checkEdge || cached.HasPowerline.HasValue)
+                ? cached : CollectLineRuns(line, startYPos, rowHeight, screenY, highlights, caret, checkEdge);
+            if (checkEdge && textRuns.HasPowerline == true)
+                edges!.SkipVertical(screenY);
 
             foreach (var run in textRuns)
             {
+                if (edges != null && run.Background != null && !IsDeferredFrontImage(run))
+                    edges.Record(screenY, run.StartX, run.CellCount, run.Background);
+
                 // A deferred front picture paints its own background with it, after every row.
-                if (run.Background is null || IsDeferredFrontImage(run))
+                if ((run.Background is null && run.HighlightBackground is null) || IsDeferredFrontImage(run))
                     continue;
 
                 var startX = Snap(run.StartX * _charWidth, scale);
                 var endX = Snap((run.StartX + run.CellCount) * _charWidth, scale);
-                context.FillRectangle(run.Background, new Rect(startX, startYPos, Math.Max(0, endX - startX), rowHeight));
+                var rect = new Rect(startX, startYPos, Math.Max(0, endX - startX), rowHeight);
+                if (run.Background is not null)
+                    FillCellBackground(context, run.Background, rect);
+                if (run.HighlightBackground is not null && !line.HasImages)
+                    context.FillRectangle(run.HighlightBackground, rect);
             }
 
             return new RowDraw(line, screenY, startYPos, rowHeight, LineAttribute.Normal, textRuns);
@@ -866,7 +923,8 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         private void DrawLineRuns(DrawingContext context, List<CachedTextRun> textRuns,
                                   double startYPos, double rowHeight, double scale,
-                                  bool deferFrontImages = false, bool backgroundsPainted = false)
+                                  bool deferFrontImages = false, bool backgroundsPainted = false,
+                                  bool highlightOverImages = false)
         {
             foreach (var run in textRuns)
             {
@@ -895,7 +953,12 @@ namespace Iciclecreek.Terminal
                 // its unset pixels transparent, and the cell's own background is meant to show through them.
                 // Already down when the frame painted every row's backgrounds first (PaintRowBackgrounds).
                 if (run.Background is not null && !backgroundsPainted)
-                    context.FillRectangle(run.Background, rect);
+                    FillCellBackground(context, run.Background, rect);
+
+                // Negative-z pictures precede text runs. Their highlights belong
+                // above those images and below the corresponding glyphs.
+                if (highlightOverImages && run.HighlightBackground != null)
+                    context.FillRectangle(run.HighlightBackground, rect);
 
                 if (run.IsStrip)
                     DrawStripRun(context, run, startYPos, rowHeight, scale);
@@ -903,10 +966,15 @@ namespace Iciclecreek.Terminal
                     DrawImageRun(context, run, startYPos, rowHeight, scale);
                 else if (run.IsBlockArt)
                     DrawBlocks(context, run, startYPos, rowHeight, scale);
-                else if (run.Glyphs is not null)
-                    DrawGlyphs(context, run, textPosition + _glyphOffset);   // the font's cell placed in the adjusted one
-                else if (run.Text is not null)
-                    DrawCellText(context, run.Text, textPosition);
+                else if (run.Icon is { } icon)
+                {
+                    using (context.PushTransform(ScaleIcon(icon.Scale, textPosition, run.CellCount * _charWidth)))
+                        DrawRunText(context, run, textPosition);
+                    if (icon.Decorations is not null)
+                        DrawCellText(context, icon.Decorations, textPosition);
+                }
+                else
+                    DrawRunText(context, run, textPosition);
 
                 if (run.UnderlineStyle != XT.Common.UnderlineStyle.None)
                     DrawUnderline(context, run, position, rect.Width, rowHeight);
@@ -930,6 +998,7 @@ namespace Iciclecreek.Terminal
             if (brush is null || run.Blocks is null)
                 return;
 
+            var adjustment = _drawingMetrics.BoxThickness;
             for (var i = 0; i < run.Blocks.Length; i++)
             {
                 if (!BlockGlyphs.TryGet(run.Blocks[i], out var shapes))
@@ -948,6 +1017,20 @@ namespace Iciclecreek.Terminal
                     var right = Snap((col + shape.X1 / (double)BlockGlyphs.Units) * _charWidth, scale);
                     var top = Snap(startYPos + shape.Y0 * rowHeight / BlockGlyphs.Units, scale);
                     var bottom = Snap(startYPos + shape.Y1 * rowHeight / BlockGlyphs.Units, scale);
+
+                    if (!adjustment.IsNone && run.Blocks[i] is >= 0x2500 and <= 0x257F)
+                    {
+                        if (shape.VerticalStroke)
+                        {
+                            (left, right) = AdjustStroke(col * _charWidth, _charWidth, shape.X0, shape.X1, adjustment, scale);
+                            AdjustJoin(shape, shapes, startYPos, rowHeight, adjustment, scale, ref top, ref bottom);
+                        }
+                        else
+                        {
+                            (top, bottom) = AdjustStroke(startYPos, rowHeight, shape.Y0, shape.Y1, adjustment, scale);
+                            AdjustJoin(shape, shapes, col * _charWidth, _charWidth, adjustment, scale, ref left, ref right);
+                        }
+                    }
 
                     // A stroke thinner than a device pixel (a box-drawing line in a small cell) can
                     // snap both edges to the same pixel; it gets that pixel rather than vanishing.
@@ -1020,7 +1103,8 @@ namespace Iciclecreek.Terminal
         /// row is still drawn from what was read -- one frame of tearing is what any terminal does -- but
         /// it is NOT cached, and another frame is asked for.</para>
         /// </remarks>
-        private List<CachedTextRun> CollectLineRuns(BufferLine line, double startYPos, double rowHeight)
+        private FontRuns CollectLineRuns(BufferLine line, double startYPos, double rowHeight,
+                                                     int screenY, Highlight[]? highlights, int caret, bool checkEdge)
         {
             // Three reads of one row, on the rare frame a write lands in the middle of one. Unbounded
             // retries would let a row being written continuously stall the whole frame.
@@ -1034,10 +1118,13 @@ namespace Iciclecreek.Terminal
                 if (_sizedBlockDraws.Count > deferredBefore)
                     _sizedBlockDraws.RemoveRange(deferredBefore, _sizedBlockDraws.Count - deferredBefore);
 
-                var stamp = new object();
-                line.Cache = stamp;
+                // A valid content layout is already a unique write stamp. Leave
+                // it in place while shaping a transient variant of the same row.
+                var stamp = highlights != null ? line.Cache : null;
+                if (stamp == null)
+                    line.Cache = stamp = new object();
 
-                var runs = BuildLineRuns(line, startYPos, rowHeight, out var hasSizedRuns);
+                var runs = BuildLineRuns(line, startYPos, rowHeight, screenY, highlights, caret, checkEdge, out var hasSizedRuns);
 
                 if (!ReferenceEquals(line.Cache, stamp))
                 {
@@ -1051,7 +1138,12 @@ namespace Iciclecreek.Terminal
 
                 // Sized lines are not cached: the cache stores finished draw calls and the blocks are
                 // deliberately not among them -- they are painted in the deferred pass after every row.
-                line.Cache = hasSizedRuns || _terminal.ReverseVideo ? null : runs;
+                if (hasSizedRuns || _terminal.ReverseVideo)
+                    line.Cache = null;
+                else if (highlights == null)
+                    line.Cache = runs;
+                else if ((uint)screenY < _highlightedRows.Length)
+                    _highlightedRows[screenY] = new(stamp, highlights.AsSpan(0, line.Length).ToArray(), runs, HighlightBlinkPhase(line));
                 return runs;
             }
         }
@@ -1119,32 +1211,49 @@ namespace Iciclecreek.Terminal
             // the clipping happens here: a narrow window shows less of the picture and a wider one
             // shows more, without anything having been destroyed in between.
             var start = Math.Max(0, placement.Column);
-            var end = Math.Min(placement.EndColumn, Math.Min(line.Length, _terminal.Cols));
+            int limit = Math.Min(line.Length, _terminal.Cols);
+            var end = Math.Min(placement.EndColumn, limit);
             var cellCount = end - start;
             if (cellCount <= 0)
                 return;
 
-            // The cell's own background goes under a picture BEHIND the text: the cells' fill is
-            // suppressed there so it cannot cover the picture, and this puts the colour back beneath.
-            //
-            // Only where nothing has painted it already. Runs are drawn back to front, so a nearer
-            // picture repainting the background would erase the one behind it rather than blend over
-            // it -- which is the whole of what overlapping placements are for.
-            //
-            // And never under a picture IN FRONT of the text -- a Kitty one with z >= 0, or any
-            // Sixel. The text and each cell's own background are already down beneath it, and its
-            // transparent pixels are meant to show them. Filling there painted the first cell's
-            // colour across the whole run, over the glyphs -- every row of a sprite became a flat
-            // band, and notcurses' orca sat in a solid rectangle with the text around it cut away.
-            var first = line[start];
-            var background = first.GetBackgroundBrush(_palette, this.Background);
-            var overlay = placement.Kind == XT.Graphics.PlacementKind.Sixel
-                          || (placement.Kind == XT.Graphics.PlacementKind.Kitty && placement.ZIndex >= 0);
-            var fill = !overlay
-                       && first.GetBackgroundColor(_palette).HasValue
-                       && !OverlapsAny(alreadyPainted, start, end)
-                       ? background
-                       : null;
+            // Only the bottom placement backs each column. Keep the single image
+            // blit even when its cells need several different background rectangles.
+            IBrush? fill = null;
+            if (placement.ZIndex < 0 && placement.Kind != XT.Graphics.PlacementKind.Sixel)
+            {
+                // A wide glyph suppresses its entire text fill on ANY overlap.
+                // Back both columns once, without stretching the picture itself.
+                int x = start > 0 && line.GetWidth(start) == 0 && line.GetWidth(start - 1) == 2
+                    ? start - 1 : start;
+                while (x < end)
+                {
+                    int first = x;
+                    var cell = line[x];
+                    int next = Math.Min(limit, x + Math.Max(1, cell.Width));
+                    bool covered = OverlapsAny(alreadyPainted, x, next);
+                    x = next;
+                    while (x < end && line[x].Attributes == cell.Attributes)
+                    {
+                        next = Math.Min(limit, x + Math.Max(1, line.GetWidth(x)));
+                        if (OverlapsAny(alreadyPainted, x, next) != covered)
+                            break;
+                        x = next;
+                    }
+
+                    bool swapped = cell.Attributes.IsInverse() != _terminal.ReverseVideo;
+                    if (covered || (!swapped && !_terminal.ReverseVideo && !cell.GetBackgroundColor(_palette).HasValue))
+                        continue;
+
+                    var backing = swapped
+                        ? cell.GetForegroundBrush(_palette, Foreground, _boldIsBright, faintOpacity: 1)
+                        : cell.GetBackgroundBrush(_palette, Background);
+                    if (first == start && x == end)
+                        fill = backing;
+                    else
+                        textRuns.Add(new CachedTextRun(null, first, x - first, backing));
+                }
+            }
 
             textRuns.Add(new CachedTextRun(null, start, cellCount, fill, placement, image));
         }
@@ -1170,7 +1279,7 @@ namespace Iciclecreek.Terminal
         private (TextDecorationCollection? Decorations, IBrush? CurlyBrush) DecorationsFor(
             BufferCell cell, IBrush foreground, double x, FontStyle style, FontWeight weight)
         {
-            var decorations = cell.GetTextDecorations();
+            var decorations = OtherDecorations(cell, style, weight);
             var underline = cell.Attributes.GetUnderlineStyle();
             if (underline == XT.Common.UnderlineStyle.None)
                 return (decorations, null);
@@ -1186,12 +1295,20 @@ namespace Iciclecreek.Terminal
             else if (underline == XT.Common.UnderlineStyle.Curly)
                 return (decorations, stroke ?? foreground);
 
-            if (underline == XT.Common.UnderlineStyle.Single && stroke is null && decorations is null)
+            var adjusted = AdjustUnderline;
+            if (adjusted && underline == XT.Common.UnderlineStyle.Double && _charHeight * RenderScale < 3)
+                underline = XT.Common.UnderlineStyle.Single;
+            if (!adjusted && underline == XT.Common.UnderlineStyle.Single && stroke is null && decorations is null)
                 return (global::Avalonia.Media.TextDecorations.Underline, null);
 
             var combined = decorations is null
                 ? new TextDecorationCollection()
                 : new TextDecorationCollection(decorations);
+
+            const TextDecorationLocation location = TextDecorationLocation.Underline;
+            var (offset, thickness) = adjusted
+                ? DecorationMetrics(location, style, weight, underline == XT.Common.UnderlineStyle.Double)
+                : (0.0, underline == XT.Common.UnderlineStyle.Single ? 0.0 : StyledUnderlineThicknessFor(style, weight));
 
             switch (underline)
             {
@@ -1199,19 +1316,8 @@ namespace Iciclecreek.Terminal
                 {
                     // The pair straddles where a single line sits; a second line below it falls out
                     // of the cell. Pixel offsets, because the font-recommended unit ignores them.
-                    var thickness = StyledUnderlineThicknessFor(style, weight);
-                    combined.Add(new TextDecoration
-                    {
-                        Location = TextDecorationLocation.Underline, Stroke = stroke,
-                        StrokeThicknessUnit = TextDecorationUnit.Pixel, StrokeThickness = thickness,
-                        StrokeOffsetUnit = TextDecorationUnit.Pixel, StrokeOffset = -thickness,
-                    });
-                    combined.Add(new TextDecoration
-                    {
-                        Location = TextDecorationLocation.Underline, Stroke = stroke,
-                        StrokeThicknessUnit = TextDecorationUnit.Pixel, StrokeThickness = thickness,
-                        StrokeOffsetUnit = TextDecorationUnit.Pixel, StrokeOffset = thickness,
-                    });
+                    combined.Add(StrokeAt(location, stroke, offset - thickness, thickness));
+                    combined.Add(StrokeAt(location, stroke, offset + thickness, thickness));
                     break;
                 }
 
@@ -1221,22 +1327,20 @@ namespace Iciclecreek.Terminal
                     // Dash lengths are in pen-thickness units. The offset carries the phase-lock to the
                     // run's absolute x, so a run does not restart the pattern and stamp a mark at every
                     // attribute boundary.
-                    var thickness = StyledUnderlineThicknessFor(style, weight);
                     var pattern = underline == XT.Common.UnderlineStyle.Dotted
                         ? new global::Avalonia.Collections.AvaloniaList<double> { 1.0, 1.0 }
                         : new global::Avalonia.Collections.AvaloniaList<double> { 3.0, 2.0 };
                     var period = (pattern[0] + pattern[1]) * thickness;
-                    combined.Add(new TextDecoration
-                    {
-                        Location = TextDecorationLocation.Underline, Stroke = stroke,
-                        StrokeThicknessUnit = TextDecorationUnit.Pixel, StrokeThickness = thickness,
-                        StrokeDashArray = pattern, StrokeDashOffset = x % period / thickness,
-                    });
+                    var dashed = StrokeAt(location, stroke, offset, thickness);
+                    dashed.StrokeDashArray = pattern;
+                    dashed.StrokeDashOffset = x % period / thickness;
+                    combined.Add(dashed);
                     break;
                 }
 
                 default:
-                    combined.Add(new TextDecoration { Location = TextDecorationLocation.Underline, Stroke = stroke });
+                    combined.Add(adjusted ? StrokeAt(location, stroke, offset, thickness)
+                        : new TextDecoration { Location = location, Stroke = stroke });
                     break;
             }
 
@@ -1268,7 +1372,7 @@ namespace Iciclecreek.Terminal
         private double UnderlineCentre(double cellHeight)
         {
             if (GlyphTypefaceFor(FontStyle.Normal, FontWeight.Normal)?.Metrics is { DesignEmHeight: > 0 } metrics)
-                return _glyphOffset.Y + _baseline + metrics.UnderlinePosition * EffectiveFontSize / metrics.DesignEmHeight;
+                return TextOffsetY + _baseline + metrics.UnderlinePosition * EffectiveFontSize / metrics.DesignEmHeight;
             return cellHeight - Math.Max(1.0, cellHeight / 14.0) * 2;
         }
 
@@ -1297,14 +1401,19 @@ namespace Iciclecreek.Terminal
                 return;
 
             var thickness = StyledUnderlineThicknessFor(FontStyle.Normal, FontWeight.Normal);
-            var amplitude = thickness;
             var x = position.X;
 
             // Where the font puts its underline, but never so low that a lobe and half the pen
             // fall out of the row: chopped flat when the row below had its own background fill,
             // bleeding into its glyphs when it did not -- the same escape sequence rendered
             // differently depending on the line under it.
-            var centre = Math.Min(UnderlineCentre(cellHeight), cellHeight - amplitude - thickness / 2.0);
+            var centre = UnderlineCentre(cellHeight);
+            if (AdjustUnderline)
+                (centre, thickness) = DecorationBand(centre, thickness, _drawingMetrics.UnderlinePosition,
+                    _drawingMetrics.UnderlineThickness, cellHeight, RenderScale, triple: true);
+            else
+                centre = Math.Min(centre, cellHeight - 1.5 * thickness);
+            var amplitude = AdjustUnderline ? Math.Min(thickness, Math.Max(0, (cellHeight - thickness) / 2)) : thickness;
             var baseY = position.Y + centre;
 
             var cellWidth = run.CellCount > 0 ? width / run.CellCount : width;
@@ -1356,6 +1465,7 @@ namespace Iciclecreek.Terminal
             }
 
             var pen = run.UnderlinePen ??= new ImmutablePen(brush.ToImmutable(), thickness);
+            using var clip = AdjustUnderline ? context.PushClip(new Rect(position, new Size(width, cellHeight))) : default;
             using (context.PushTransform(Matrix.CreateTranslation(x, baseY)))
                 context.DrawGeometry(null, pen, geometry);
         }
@@ -1433,20 +1543,6 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         internal static bool IndicatesNoRasterBackend(Exception exception)
             => exception is NotImplementedException or PlatformNotSupportedException or NotSupportedException;
-
-        /// <summary>
-        /// Whether any run drawn earlier on this line covers part of this one's span.
-        /// </summary>
-        /// <remarks>
-        /// <para>What decides whether a run paints the cell background under itself. Runs go down
-        /// back to front, so a nearer picture repainting the background would erase the one behind
-        /// it rather than blend over it — which is the whole of what overlapping placements buy.
-        /// </para>
-        /// <para>The whole span rather than the columns actually uncovered, because the run's fill
-        /// is what its CACHED form replays: a rectangle over the run. A partial overlap therefore
-        /// costs the upper run's spare columns their background, which errs toward leaving a picture
-        /// alone rather than painting over one.</para>
-        /// </remarks>
 
         /// <summary>
         /// Whether a picture has already been drawn UNDER the columns <paramref name="start"/> to
@@ -1807,10 +1903,13 @@ namespace Iciclecreek.Terminal
         /// worked out about itself. It is also a write to an object the context may not have consumed
         /// yet, which a transform never is.
         /// </remarks>
-        private static void DrawGlyphs(DrawingContext context, CachedTextRun run, Point position)
+        private void DrawGlyphs(DrawingContext context, CachedTextRun run, Point position)
         {
             using (context.PushTransform(Matrix.CreateTranslation(position.X, position.Y)))
+            {
                 context.DrawGlyphRun(run.Foreground ?? Brushes.Transparent, run.Glyphs!);
+                DrawOutlines(context, run.Foreground, run, null);
+            }
         }
 
         /// <summary>
@@ -1828,18 +1927,22 @@ namespace Iciclecreek.Terminal
         /// <para>Vertically it is placed like every glyph, centred in the adjusted row.</para>
         /// <para>With no adjustment this is exactly the DrawText it replaced.</para>
         /// </remarks>
-        private void DrawCellText(DrawingContext context, FormattedText text, Point origin)
+        private void DrawCellText(DrawingContext context, FormattedText text, Point origin,
+                                  IBrush? ink = null, CachedTextRun? run = null)
         {
             var stretch = _fontCellWidth > 0 && _charWidth > 0 ? _charWidth / _fontCellWidth : 1.0;
-            if (stretch == 1.0 && _glyphOffset.Y == 0)
+            if (stretch == 1.0 && TextOffsetY == 0 && (ink is null || _fontOptions?.Thicken != true))
             {
                 context.DrawText(text, origin);
                 return;
             }
 
-            var place = Matrix.CreateScale(stretch, 1.0) * Matrix.CreateTranslation(origin.X, origin.Y + _glyphOffset.Y);
+            var place = Matrix.CreateScale(stretch, 1.0) * Matrix.CreateTranslation(origin.X, origin.Y + TextOffsetY);
             using (context.PushTransform(place))
+            {
                 context.DrawText(text, default);
+                DrawOutlines(context, ink, run, text);
+            }
         }
 
         /// <summary>
@@ -1872,7 +1975,7 @@ namespace Iciclecreek.Terminal
         /// than by assumption -- a fraction of a pixel of drift per cell would be a hundred and twenty
         /// of them across a line.</para>
         /// </remarks>
-        private GlyphRun? TryBuildGlyphRun(string text, int cellCount, FontStyle style, FontWeight weight)
+        private GlyphRun? TryBuildGlyphRun(string text, int cellCount, Typeface face)
         {
             if (!GlyphRunFastPathEnabled)
                 return null;
@@ -1880,7 +1983,7 @@ namespace Iciclecreek.Terminal
             if (text.Length == 0 || text.Length != cellCount || _charWidth <= 0)
                 return null;
 
-            var glyphTypeface = GlyphTypefaceFor(style, weight);
+            var glyphTypeface = GlyphTypefaceFor(face);
             if (glyphTypeface is null)
                 return null;
 
@@ -1916,7 +2019,7 @@ namespace Iciclecreek.Terminal
         /// <para>Fallback is the font chain first, in order, and then whatever the platform offers --
         /// the order FormattedText searches in, so the glyph is the one it would have drawn.</para>
         /// </remarks>
-        private GlyphRun? TryBuildFallbackGlyphRun(int codePoint, string text, FontStyle style, FontWeight weight)
+        private GlyphRun? TryBuildFallbackGlyphRun(int codePoint, string text, FontStyle style, FontWeight weight, Typeface face)
         {
             // One glyph for one codepoint: a run that picked up anything more is the shaper's.
             if (!GlyphRunFastPathEnabled || _charWidth <= 0 || text.Length != (codePoint > 0xFFFF ? 2 : 1))
@@ -1924,7 +2027,7 @@ namespace Iciclecreek.Terminal
 
             var key = (codePoint, style, weight);
             if (!_fallbackGlyphs.TryGetValue(key, out var fallback))
-                _fallbackGlyphs[key] = fallback = ResolveFallbackGlyph(codePoint, style, weight);
+                _fallbackGlyphs[key] = fallback = ResolveFallbackGlyph(codePoint, face);
             if (fallback is null)
                 return null;
 
@@ -1963,18 +2066,18 @@ namespace Iciclecreek.Terminal
             }
         }
 
-        private FallbackGlyph? ResolveFallbackGlyph(int codePoint, FontStyle style, FontWeight weight)
+        private FallbackGlyph? ResolveFallbackGlyph(int codePoint, Typeface face)
         {
             try
             {
-                foreach (var name in FontFamily.FamilyNames)
+                foreach (var name in face.FontFamily.FamilyNames)
                 {
-                    if (FontManager.Current.TryGetGlyphTypeface(new Typeface(new FontFamily(name), style, weight), out var candidate)
+                    if (FontManager.Current.TryGetGlyphTypeface(InFamily(face, new FontFamily(name)), out var candidate)
                         && Fallback(candidate) is { } found)
                         return found;
                 }
 
-                if (FontManager.Current.TryMatchCharacter(codePoint, style, weight, FontStretch.Normal, FontFamily,
+                if (FontManager.Current.TryMatchCharacter(codePoint, face.Style, face.Weight, face.Stretch, face.FontFamily,
                                                           CultureInfo.CurrentCulture, out var matched)
                     && FontManager.Current.TryGetGlyphTypeface(matched, out var platform))
                     return Fallback(platform);
@@ -2013,14 +2116,17 @@ namespace Iciclecreek.Terminal
 
         /// <summary>The glyph typeface for a style and weight, resolved once per font.</summary>
         private GlyphTypeface? GlyphTypefaceFor(FontStyle style, FontWeight weight)
+            => GlyphTypefaceFor(new Typeface(FontFamily, style, weight));
+
+        private GlyphTypeface? GlyphTypefaceFor(Typeface face)
         {
-            if (_glyphTypefaces.TryGetValue((style, weight), out var cached))
+            if (_glyphTypefaces.TryGetValue(face, out var cached))
                 return cached;
 
             GlyphTypeface? resolved;
             try
             {
-                resolved = new Typeface(FontFamily, style, weight).GlyphTypeface;
+                resolved = face.GlyphTypeface;
             }
             catch
             {
@@ -2030,7 +2136,7 @@ namespace Iciclecreek.Terminal
                 resolved = null;
             }
 
-            _glyphTypefaces[(style, weight)] = resolved;
+            _glyphTypefaces[face] = resolved;
             return resolved;
         }
 
@@ -2062,7 +2168,7 @@ namespace Iciclecreek.Terminal
         /// columns by the run's rows, aligned per the sizing's v and h — the parts of the
         /// protocol the emulator stores but only a renderer can honour.
         /// </summary>
-        private void RenderSizedBlocks(DrawingContext context, double scale)
+        private void RenderSizedBlocks(DrawingContext context, double scale, PaddingEdges? edges)
         {
             if (_sizedBlockDraws.Count == 0)
                 return;
@@ -2080,9 +2186,29 @@ namespace Iciclecreek.Terminal
 
             foreach (var draw in _sizedBlockDraws)
             {
+                if (!_highlightCells || draw.Run.Rows == 1)
+                {
+                    PaintBlock(draw, draw.ScreenY);
+                    continue;
+                }
+
+                // The box and glyph stay anchored. Only the clip and highlight
+                // follow the visible row, including blocks starting above it.
+                for (int y = Math.Max(0, draw.ScreenY); y < Math.Min(_terminal.Rows, draw.ScreenY + draw.Run.Rows); y++)
+                {
+                    double top = Snap(y * _charHeight, scale);
+                    double bottom = Snap((y + 1) * _charHeight, scale);
+                    using var slice = context.PushClip(new Rect(0, top, content.Width, bottom - top));
+                    PaintBlock(draw, y);
+                }
+            }
+
+            void PaintBlock(SizedBlockDraw draw, int screenY)
+            {
                 var line = draw.Line;
                 var run = draw.Run;
                 var sizing = run.Sizing;
+                var highlights = HighlightsFor(line, screenY, sized: true);
 
                 // Once per block, and only when the floor is on — the common frame pays nothing.
                 var blockBackdrops = _minimumContrast.Active ? BackdropPlacements(line) : EmptyPlacements;
@@ -2092,7 +2218,7 @@ namespace Iciclecreek.Terminal
                     : 1.0;
                 var magnify = sizing.Scale * fraction;
                 if (magnify <= 0)
-                    continue;
+                    return;
 
                 for (int x = run.Column; x < run.EndColumn && x < line.Length;)
                 {
@@ -2106,8 +2232,11 @@ namespace Iciclecreek.Terminal
 
                     var boxX = Snap(x * _charWidth, scale);
                     var boxRight = Snap((x + cell.Width) * _charWidth, scale);
+                    // Snap the far edge independently, just like the surface
+                    // gaps and highlight slices. Rounded row heights do not add.
+                    var boxBottom = Snap((draw.ScreenY + run.Rows) * _charHeight, scale);
                     var box = new Rect(boxX, draw.StartYPos,
-                        Math.Max(0, boxRight - boxX), draw.RowHeight * run.Rows);
+                        Math.Max(0, boxRight - boxX), Math.Max(0, boxBottom - draw.StartYPos));
 
                     var background = cell.GetBackgroundBrush(_palette, this.Background);
                     var foreground = cell.GetForegroundBrush(_palette, this.Foreground, _boldIsBright, faintOpacity: 1.0);
@@ -2137,14 +2266,28 @@ namespace Iciclecreek.Terminal
                     // And here, the third place a cell's text is drawn. OSC 66 blocks shape their
                     // own runs too.
                     // Faint after the swaps too: it dims the glyph, never the fill. See ApplyFaint.
+                    IBrush? highlight = null;
+                    if (highlights != null)
+                    {
+                        var kind = highlights[x];
+                        for (int i = x + 1; i < Math.Min(x + cell.Width, line.Length); i++)
+                            if (highlights[i] > kind)
+                                kind = highlights[i];
+                        highlight = HighlightBrush(kind, ref foreground, background);
+                    }
                     foreground = cell.ApplyFaint(foreground, _faintOpacity);
                     foreground = cell.ApplyConceal(foreground);
                     foreground = cell.ApplyBlinkPhase(foreground, this._cursorBlinkOn);
 
                     // ReverseVideo for the reason the run path gives: a cancelled double swap leaves
                     // the cell's background differing from the inverted surface.
-                    if (swapped || _terminal.ReverseVideo || cell.GetBackgroundColor(_palette).HasValue)
-                        context.FillRectangle(background, box);
+                    var hasFill = swapped || _terminal.ReverseVideo || cell.GetBackgroundColor(_palette).HasValue;
+                    if (screenY == draw.ScreenY || (screenY == 0 && draw.ScreenY < 0))
+                        edges?.RecordSized(draw.ScreenY, x, cell.Width, run.Rows, hasFill ? background : null, cell);
+                    if (hasFill)
+                        FillCellBackground(context, background, box);
+                    if (highlight != null)
+                        context.FillRectangle(highlight, box);
 
                     // A blank cell has nothing to shape, but its background belongs to the block and is
                     // already down. This pass is the ONLY thing that paints inside the run -- the row
@@ -2156,7 +2299,7 @@ namespace Iciclecreek.Terminal
                         continue;
                     }
 
-                    var typeface = new Typeface(FontFamily, cell.GetFontStyle(), cell.GetFontWeight());
+                    var typeface = CellFace(cell, MappedFamily(cell.CodePoint));
                     var formatted = new FormattedText(
                         cell.Content, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                         typeface, EffectiveFontSize, foreground);
@@ -2193,7 +2336,15 @@ namespace Iciclecreek.Terminal
                         using (context.PushTransform(toOrigin * grow * back))
                         {
                             // Down by the row's glyph offset, which the transform magnifies with the row.
-                            context.DrawText(formatted, new Point(alignX, alignY + _glyphOffset.Y));
+                            var iconScale = LimitIcon(cell) ? IconScale(null, formatted) : 1;
+                            using var icon = iconScale < 1
+                                ? context.PushTransform(ScaleIcon(iconScale, new Point(alignX, alignY), formatted.Width))
+                                : default;
+                            var origin = new Point(alignX, alignY + TextOffsetY);
+                            context.DrawText(formatted, origin);
+                            if (_fontOptions?.Thicken == true)
+                                using (context.PushTransform(Matrix.CreateTranslation(origin.X, origin.Y)))
+                                    DrawOutlines(context, foreground, null, formatted);
                         }
                     }
 
@@ -2202,41 +2353,30 @@ namespace Iciclecreek.Terminal
             }
         }
 
+        private static Matrix DoubledTransform(LineAttribute attribute, double top, double height)
+        {
+            var shift = attribute == LineAttribute.DoubleHeightBottom ? -height : 0;
+            return Matrix.CreateTranslation(0, -top)
+                * Matrix.CreateScale(2, attribute.IsDoubleHeight() ? 2 : 1)
+                * Matrix.CreateTranslation(0, top + shift);
+        }
+
         /// <summary>
         /// Renders a double-width or double-height line using transforms and clipping.
         /// </summary>
-        private void RenderDoubleWidthLine(DrawingContext context, BufferLine line, int screenY, double startYPos, double rowHeight, LineAttribute lineAttr, double scale)
+        private void RenderDoubleWidthLine(DrawingContext context, BufferLine line, int screenY, double startYPos, double rowHeight, LineAttribute lineAttr, double scale, PaddingEdges? edges)
         {
+            var caret = ShapingCaret(screenY);
+            var checkEdge = edges?.CheckRow(screenY, line) == true;
             // Don't cache double-width lines (transform makes caching complex)
             line.Cache = null;
 
             // Calculate the clip rect for this row
             var clipRect = new Rect(0, startYPos, _terminal.Cols * _charWidth, rowHeight);
 
-            // For double-height lines, we need to clip to show only top or bottom half
-            double scaleX = 2.0;
-            double scaleY = lineAttr.IsDoubleHeight() ? 2.0 : 1.0;
-
-            // Calculate transform origin and translation
-            // We scale from origin (0, startYPos) and then may need to shift for bottom half
-            double translateY = 0;
-            if (lineAttr == LineAttribute.DoubleHeightBottom)
-            {
-                // For bottom half, we render at 2x scale but shift up by one row height
-                // so the bottom half of the scaled text is visible
-                translateY = -rowHeight;
-            }
-
             using (context.PushClip(clipRect))
             {
-                // Create transform: scale 2x horizontally (and 2x vertically for double-height)
-                // The transform origin is at (0, startYPos)
-                var scaleTransform = Matrix.CreateScale(scaleX, scaleY);
-                var translateToOrigin = Matrix.CreateTranslation(0, -startYPos);
-                var translateBack = Matrix.CreateTranslation(0, startYPos + translateY);
-                var combinedTransform = translateToOrigin * scaleTransform * translateBack;
-
-                using (context.PushTransform(combinedTransform))
+                using (context.PushTransform(DoubledTransform(lineAttr, startYPos, rowHeight)))
                 {
                     // Render the line content at normal size - the transform will scale it
                     // Only render the first half of the columns since they'll be doubled
@@ -2259,6 +2399,7 @@ namespace Iciclecreek.Terminal
                     // the same matrix that doubles the text around it. The runs are collected into a
                     // list that is thrown away: this path sets line.Cache = null a few lines up,
                     // because a transform is not something a cached draw list can carry.
+                    var highlights = HighlightsFor(line, screenY);
                     var dwPlacements = OrderedPlacements(line);
                     var dwPainted = new List<XT.Graphics.LinePlacement>();
                     var dwScratch = new List<CachedTextRun>();
@@ -2273,6 +2414,10 @@ namespace Iciclecreek.Terminal
                     // Drawn on the spot rather than left to a later pass: collecting no longer paints
                     // anything by itself, and these have to go down inside the transform that doubles
                     // them, before the text that sits on top of them.
+                    if (edges != null)
+                        foreach (var backing in dwScratch)
+                            if (backing.Background != null)
+                                edges.Record(screenY, 2 * backing.StartX, 2 * backing.CellCount, backing.Background);
                     DrawLineRuns(context, dwScratch, startYPos, rowHeight, scale);
                     dwScratch.Clear();
 
@@ -2282,6 +2427,8 @@ namespace Iciclecreek.Terminal
                         string text = String.Empty;
                         int cellCount = 0;
                         int runStartX = 0;
+                        var mapped = MappedFamily(cell.CodePoint);
+                        var typeface = CellFace(cell, mapped);
                         var dwRunHasBackdrop = CoveredByBackdrop(dwPainted, x, x + Math.Max(1, cell.Width));
 
                         // Skip placeholder cells (width 0) that follow wide characters
@@ -2300,7 +2447,10 @@ namespace Iciclecreek.Terminal
                             {
                                 var currentCell = line[x];
                                 if (currentCell.Width != 1 || currentCell.Attributes != cell.Attributes
-                                    || CoveredByBackdrop(dwPainted, x, x + 1) != dwRunHasBackdrop)
+                                    || (x > runStartX && FontBoundary(currentCell, mapped, typeface, x, caret))
+                                    || (highlights != null && highlights[x] != highlights[runStartX])
+                                    || CoveredByBackdrop(dwPainted, x, x + 1) != dwRunHasBackdrop
+                                    || (x > runStartX && (LimitIcon(cell) || LimitIcon(currentCell))))
                                     break;
                                 textBuilder.Append(currentCell.Content);
                                 cellCount += currentCell.Width;
@@ -2308,7 +2458,7 @@ namespace Iciclecreek.Terminal
                             }
                             text = textBuilder.ToString();
                         }
-                        else if (cell.Width == 2)
+                        else
                         {
                             text = cell.Content;
                             cellCount = cell.Width;
@@ -2350,26 +2500,49 @@ namespace Iciclecreek.Terminal
                         // here too -- otherwise a concealed password shows in full on any line a
                         // program happened to double.
                         // Faint after the swaps too: it dims the glyph, never the fill. See ApplyFaint.
+                        var highlight = highlights is null ? null
+                            : HighlightBrush(highlights[runStartX], ref foreground, background);
                         foreground = cell.ApplyFaint(foreground, _faintOpacity);
                         foreground = cell.ApplyConceal(foreground);
                         foreground = cell.ApplyBlinkPhase(foreground, this._cursorBlinkOn);
 
-                        var typeface = new Typeface(FontFamily, cell.GetFontStyle(), cell.GetFontWeight());
-                        var formattedText = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, EffectiveFontSize, foreground);
-                        ApplyFontFeatures(formattedText);
+                        var position = new Point(startX, startYPos);
+
+                        var hasFill = (swapped || _terminal.ReverseVideo || cell.GetBackgroundColor(_palette).HasValue)
+                            && !dwRunHasBackdrop;
+                        if (checkEdge && HasPowerline(text))
+                            edges!.SkipVertical(screenY);
+                        if (hasFill)
+                        {
+                            edges?.Record(screenY, 2 * runStartX, 2 * cellCount, background);
+                            FillCellBackground(context, background, rect);
+                        }
+                        if (highlight != null)
+                            context.FillRectangle(highlight, rect);
+
                         // The same decorations as the run path, so a doubled line underlines the same way.
                         // In the run's pre-stretch coordinates, as the run path does: see DrawCellText.
                         var (td, curlyBrush) = DecorationsFor(cell, foreground, runStartX * _fontCellWidth,
                                                               cell.GetFontStyle(), cell.GetFontWeight());
-                        if (td != null)
+                        if (td == null && curlyBrush == null && (text.Length == 0 || IsBlankRun(text)))
+                            continue;
+
+                        var formattedText = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, EffectiveFontSize, foreground);
+                        ApplyFontFeatures(formattedText);
+                        var icon = LimitIcon(cell)
+                            ? LayoutIcon(null, formattedText, td, cellCount, typeface, foreground) : null;
+                        if (td != null && icon is null)
                             formattedText.SetTextDecorations(td);
 
-                        var position = new Point(startX, startYPos);
-
-                        if ((swapped || _terminal.ReverseVideo || cell.GetBackgroundColor(_palette).HasValue)
-                            && !dwRunHasBackdrop)
-                            context.FillRectangle(background, rect);
-                        DrawCellText(context, formattedText, position);
+                        if (icon is not null)
+                        {
+                            using (context.PushTransform(ScaleIcon(icon.Scale, position, cellCount * _charWidth)))
+                                DrawCellText(context, formattedText, position, foreground);
+                            if (icon.Decorations is not null)
+                                DrawCellText(context, icon.Decorations, position);
+                        }
+                        else
+                            DrawCellText(context, formattedText, position, foreground);
 
                         // Curly is the one underline drawn by hand, and this loop paints cells too:
                         // leaving it out here un-underlined every DECDWL/DECDHL line. Untransformed
@@ -2463,7 +2636,7 @@ namespace Iciclecreek.Terminal
         /// <summary>How many columns the cell at this position occupies; 1 when there is nothing there.</summary>
         private int CellWidthAt(int absoluteRow, int col)
         {
-            var line = _terminal.Buffer.GetLine(absoluteRow);
+            var line = LiveLineAt(_terminal.Buffer, absoluteRow);
             if (line == null || col < 0 || col >= line.Length)
                 return 1;
 
@@ -2488,7 +2661,7 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         private double RowCellScale(int absoluteRow)
         {
-            var line = _terminal.Buffer.GetLine(absoluteRow);
+            var line = LiveLineAt(_terminal.Buffer, absoluteRow);
             if (line == null)
                 return 1.0;
 
@@ -2523,31 +2696,35 @@ namespace Iciclecreek.Terminal
                 return;
 
             // Only show cursor if terminal wants it visible (controlled by escape sequences)
-            if (!_terminal.CursorVisible)
+            if (!_renderCursorVisible)
                 return;
 
             // Only show cursor if in "on" phase of blink cycle (or not blinking)
             if (!_cursorBlinkOn)
                 return;
 
-            var (cursorX, absoluteCursorY) = CaretPosition;
+            var (cursorX, absoluteCursorY) = _renderCaret;
 
             // Check if cursor is visible in current viewport
             if (absoluteCursorY < viewportY || absoluteCursorY >= viewportY + _terminal.Rows)
                 return;
 
-            // Calculate screen position
             int screenY = absoluteCursorY - viewportY;
+            // Use the same row for geometry, colour and ink. During synchronized
+            // output the live cell may already have a different width or scale.
+            var row = DrawnRowAt(screenY);
 
             // A doubled row draws each cell twice as wide, and this pass runs outside the transform
             // that does it -- so the caret has to double its own geometry or it lands half a screen
             // to the left of the character it marks.
-            double cellScale = RowCellScale(absoluteCursorY);
+            double cellScale = row.Line == null ? RowCellScale(absoluteCursorY)
+                : row.Attribute == LineAttribute.Normal ? 1 : 2;
 
             // And a WIDE character occupies two cells. A block caret one cell wide over a two-cell
             // glyph repainted the whole glyph in the background colour and then filled only its left
             // half, so the right half of the character was simply erased.
-            int cursorCells = Math.Max(1, CellWidthAt(absoluteCursorY, cursorX));
+            int cursorCells = row.Line == null ? CellWidthAt(absoluteCursorY, cursorX)
+                : Math.Max(1, row.Line.GetWidth(cursorX));
 
             double posX = Snap(cursorX * _charWidth * cellScale, scale);
             double rowTop = Snap(screenY * _charHeight, scale);
@@ -2566,27 +2743,41 @@ namespace Iciclecreek.Terminal
 
             double cellWidth = Math.Max(0, nextX - posX);
             double cellHeight = Math.Max(0, nextY - posY);
+            if (!_drawingMetrics.CursorHeight.IsNone)
+            {
+                var rowHeight = Snap((screenY + 1) * _charHeight, scale) - rowTop;
+                cellHeight = AdjustLength(_drawingMetrics.CursorHeight, _fontCellHeight, rowHeight, scale);
+                posY = Snap(rowTop + (rowHeight - cellHeight) / 2, scale);
+            }
+            if (cellWidth <= 0 || cellHeight <= 0)
+                return;
 
-            var cursorBrush = new SolidColorBrush(CursorColor);
+            var style = CursorStyle;
+            bool filledBlock = style == XT.Common.CursorStyle.Block && IsFocused && !HollowBlockCursor;
+            var cursorBrush = new SolidColorBrush(CursorFillColor(row.Line, cursorX));
 
-            // Render based on cursor style (use property which syncs with terminal)
-            switch (CursorStyle)
+            switch (style)
             {
                 case XT.Common.CursorStyle.Block:
-                    // TODO Use ConsoleFontBrush
-                    if (IsFocused)
+                    if (filledBlock)
                     {
                         // Filled block when focused
                         context.FillRectangle(cursorBrush, new Rect(posX, posY, cellWidth, cellHeight));
 
-                        // Draw the character under cursor with inverted colors
-                        var line = _terminal.Buffer.GetLine(absoluteCursorY);
-                        if (line != null && cursorX < line.Length)
+                        // A shorter block must only invert the part it covers.
+                        using var clip = _drawingMetrics.CursorHeight.IsNone && cellScale == 1
+                            ? default : context.PushClip(new Rect(posX, posY, cellWidth, cellHeight));
+
+                        var line = row.Line;
+                        if (line != null && (uint)cursorX < line.Length)
                         {
                             var cell = line[cursorX];
                             var charContent = cell.Content ?? " ";
-                            var typeface = new Typeface(FontFamily, FontStyle, FontWeight);
-                            var invertedBrush = cell.GetBackgroundBrush(_palette, this.Background);
+                            var typeface = _fontOptions is null
+                                ? new Typeface(FontFamily, FontStyle, FontWeight)
+                                : CellFace(cell, MappedFamily(cell.CodePoint));
+                            var invertedBrush = cell.ApplyFaint(CursorTextBrush(cell), _faintOpacity);
+                            invertedBrush = cell.ApplyConceal(invertedBrush);
                             var formattedText = new FormattedText(
                                 charContent,
                                 CultureInfo.CurrentCulture,
@@ -2600,11 +2791,33 @@ namespace Iciclecreek.Terminal
                             // Where, and how, the row drew the same glyph. A shaped (FormattedText) run is
                             // stretched onto the adjusted grid from the cell's exact column, so the glyph
                             // is too; a glyph run keeps the font's shapes, placed in the adjusted cell.
-                            if (cellScale == 1.0 && IsShapedTextAt(line, cursorX))
-                                DrawCellText(context, formattedText, new Point(cursorX * _charWidth, rowTop));
+                            var run = TextRunAt(row.Runs, cursorX);
+                            var position = new Point(cursorX * _charWidth, rowTop);
+                            using var doubled = cellScale == 1 ? default
+                                : context.PushTransform(DoubledTransform(row.Attribute, rowTop, row.RowHeight));
+                            if (cellScale != 1)
+                                position = position.WithX(Snap(position.X, scale));
+                            var factor = run?.Icon?.Scale ?? (cellScale != 1 && LimitIcon(cell)
+                                ? IconScale(null, formattedText) : 1);
+                            using var icon = factor < 1
+                                ? context.PushTransform(ScaleIcon(factor, position, cursorCells * _charWidth))
+                                : default;
+                            if (cellScale != 1 || run?.Text is not null)
+                                DrawCellText(context, formattedText, position);
+                            else if (run?.Glyphs is { } glyphs && (_fontOptions != null || run.Icon != null)
+                                && run.CellCount == cursorCells && run.StartX == cursorX)
+                            {
+                                using var place = context.PushTransform(Matrix.CreateTranslation(
+                                    position.X + _glyphOffset.X, rowTop + TextOffsetY));
+                                context.DrawGlyphRun(invertedBrush, glyphs);
+                            }
                             else
-                                context.DrawText(formattedText, new Point(posX + _glyphOffset.X, rowTop + _glyphOffset.Y));
+                                context.DrawText(formattedText, new Point(posX + _glyphOffset.X, rowTop + TextOffsetY));
                         }
+                    }
+                    else if (HollowBlockCursor || !_drawingMetrics.CursorThickness.IsNone || !_drawingMetrics.CursorHeight.IsNone)
+                    {
+                        DrawHollowCursor(context, cursorBrush, new Rect(posX, posY, cellWidth, cellHeight), scale);
                     }
                     else
                     {
@@ -2616,16 +2829,14 @@ namespace Iciclecreek.Terminal
 
                 case XT.Common.CursorStyle.Underline:
                     {
-                        // Draw underline cursor (2 pixels high at bottom of cell)
-                        var underlineHeight = Math.Min(2.0, cellHeight);
+                        var underlineHeight = CursorStroke(2, cellHeight, scale);
                         context.FillRectangle(cursorBrush, new Rect(posX, posY + cellHeight - underlineHeight, cellWidth, underlineHeight));
                     }
                     break;
 
                 case XT.Common.CursorStyle.Bar:
                     {
-                        // Draw bar cursor (2 pixels wide at left of cell)
-                        var barWidth = Math.Min(2.0, cellWidth);
+                        var barWidth = CursorStroke(2, cellWidth, scale);
                         context.FillRectangle(cursorBrush, new Rect(posX, posY, barWidth, cellHeight));
                     }
                     break;
@@ -2633,17 +2844,16 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
-        /// Whether the line's cached runs drew column <paramref name="col"/> as shaped text
-        /// (FormattedText) rather than as a glyph run. False when the line has no cached runs.
+        /// The run whose text geometry the focused cursor must reproduce.
         /// </summary>
-        private static bool IsShapedTextAt(BufferLine line, int col)
+        private static CachedTextRun? TextRunAt(List<CachedTextRun>? runs, int col)
         {
-            if (line.Cache is not List<CachedTextRun> runs)
-                return false;
+            if (runs is null)
+                return null;
             foreach (var run in runs)
                 if (col >= run.StartX && col < run.StartX + run.CellCount && (run.Text is not null || run.Glyphs is not null))
-                    return run.Text is not null;
-            return false;
+                    return run;
+            return null;
         }
 
         private static double Snap(double value, double scale)
@@ -2718,7 +2928,7 @@ namespace Iciclecreek.Terminal
             // placed as the row's text is, centred in an adjusted row. A row shortened below the
             // font leaves that line taller than the row, so the box covers both -- clipped to the
             // row alone, a strongly shortened row showed a sliver of the text.
-            var textY = posY + _glyphOffset.Y;
+            var textY = posY + TextOffsetY;
             double boxTop = Math.Min(posY, Snap(textY, scale));
             double boxBottom = Math.Max(posY + cellHeight, Snap(textY + _fontCellHeight, scale));
             double boxHeight = boxBottom - boxTop;

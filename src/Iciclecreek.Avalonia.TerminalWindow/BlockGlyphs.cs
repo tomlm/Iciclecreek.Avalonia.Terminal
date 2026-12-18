@@ -31,6 +31,10 @@ namespace Iciclecreek.Terminal
                                               byte[]? Points = null)
         {
             public bool IsPolygon => Points is not null;
+
+            // Dashes can be shorter than their thickness, so the bounds alone
+            // cannot tell a horizontal box stroke from a vertical one.
+            public bool VerticalStroke { get; init; }
         }
 
         internal const int Units = 24;
@@ -232,7 +236,8 @@ namespace Iciclecreek.Terminal
         {
             // Horizontal and vertical strokes between two coordinates along the other axis.
             static Shape H(int y0, int y1, int x0, int x1) => new((byte)x0, (byte)y0, (byte)x1, (byte)y1);
-            static Shape V(int x0, int x1, int y0, int y1) => new((byte)x0, (byte)y0, (byte)x1, (byte)y1);
+            static Shape V(int x0, int x1, int y0, int y1) =>
+                new((byte)x0, (byte)y0, (byte)x1, (byte)y1) { VerticalStroke = true };
 
             // A glyph from its four arms (left, right, up, down), each none, light or heavy.
             static Shape[] Arms(byte left, byte right, byte up, byte down)
