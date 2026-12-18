@@ -64,6 +64,19 @@ public partial class TerminalView
             FinishReportedPresses();
     }
 
+    private void RefreshReportedPresses(PointerEventArgs e, Point point)
+    {
+        if (_reportedPresses.Count == 0)
+            return;
+
+        // A drag reports one button, but a later capture loss must release every
+        // button held by this pointer at its most recent position.
+        var session = SessionId;
+        foreach (var (key, press) in _reportedPresses)
+            if (key.PointerId == e.Pointer.Id && press.Session == session)
+                _reportedPresses[key] = press with { Point = point, Keys = e.KeyModifiers };
+    }
+
     private void FinishReportedPresses(int? pointerId = null)
     {
         if (_reportedPresses.Count == 0)
@@ -104,10 +117,17 @@ public partial class TerminalView
     // consuming either form of release also owns the decision not to report it.
     private void ObserveHandledRelease(object? sender, PointerEventArgs e)
     {
-        if (!e.Handled || _reportedPresses.Count == 0)
+        if (!e.Handled)
             return;
 
         var button = ReleasedButton(e, e.GetCurrentPoint(this).Properties.PointerUpdateKind);
+        if (button == XT.Input.MouseButton.None)
+            return;
+
+        if (button == XT.Input.MouseButton.Left)
+            _pendingUrlClicks.Remove(e.Pointer.Id);
+        EndPointerSelection(e.Pointer.Id, button);
+        RefreshReportedPresses(e, e.GetPosition(this));
         if (_reportedPresses.Remove((e.Pointer.Id, button)))
             _lastReportedMotion = null;
     }
@@ -126,14 +146,22 @@ public partial class TerminalView
         base.OnPointerCaptureLost(e);
         FinishReportedPresses(e.Pointer.Id);
         _pendingUrlClicks.Remove(e.Pointer.Id);
-        if (_selectingPointerId == e.Pointer.Id)
-        {
-            if (!_pendingSelectionStart.HasValue)
-                _terminal.Selection.EndSelection();
-            _pendingSelectionStart = null;
-            _selectingPointerId = null;
+        if (EndPointerSelection(e.Pointer.Id, _selectingButton))
             _lastClick = null;
-        }
+    }
+
+    private XT.Input.MouseButton _selectingButton;
+
+    private bool EndPointerSelection(int pointerId, XT.Input.MouseButton button)
+    {
+        if (_selectingPointerId != pointerId || _selectingButton != button)
+            return false;
+
+        if (!_pendingSelectionStart.HasValue)
+            _terminal.Selection.EndSelection();
+        _pendingSelectionStart = null;
+        _selectingPointerId = null;
+        return true;
     }
 
     // A release belongs to the application that got the down, even if Shift changed in between.
@@ -158,11 +186,11 @@ public partial class TerminalView
         }
     }
 
-    private int SelectionClickCount(PointerPressedEventArgs e, Point point)
+    private int SelectionClickCount(PointerEventArgs e, Point point)
     {
         var interval = PointerOptions.ClickRepeatInterval;
         if (interval == TimeSpan.Zero)
-            return e.ClickCount;
+            return (e as PointerPressedEventArgs)?.ClickCount ?? 1;
 
         // Keep the platform's spatial tolerance. Only the allowed time between presses changes.
         var size = this.GetPlatformSettings()?.GetDoubleTapSize(e.Pointer.Type) ?? default;

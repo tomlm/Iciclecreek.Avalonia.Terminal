@@ -10,6 +10,44 @@ namespace Iciclecreek.Terminal.Tests;
 public class ScrollToBottomTriggerTests
 {
     [AvaloniaTest]
+    [TestCase("together", Output, true, true)]
+    [TestCase("separate", Output, true, true)]
+    [TestCase("split", Output, true, true)]
+    [TestCase("bare", Output, true, false)]
+    [TestCase("bare-split", Output, true, false)]
+    [TestCase("alternate-only", Output, true, false)]
+    [TestCase("together", Keystroke, true, false)]
+    [TestCase("together", Output, false, false)]
+    public async Task Normal_output_before_alternate_round_trip_obeys_policy(
+        string delivery, ScrollToBottomTriggers triggers, bool autoScroll, bool jump)
+    {
+        using var session = new Session(triggers);
+        var view = session.View;
+        view.AutoScrollToBottom = autoScroll;
+        var parked = view.MaxScrollback - 10;
+        view.ViewportY = parked;
+        var normal = delivery is "bare" or "bare-split" or "alternate-only" ? "" : "normal";
+        const string enter = "\x1b[?1049h";
+        const string exit = "\x1b[?1049l";
+        if (delivery == "separate")
+        {
+            await session.Push(normal);
+            await session.Push(enter + exit);
+        }
+        else if (delivery is "split" or "bare-split")
+        {
+            await session.Push(normal + enter);
+            await session.Push(exit);
+        }
+        else
+            await session.Push(normal + enter + (delivery == "alternate-only" ? "alt" : "") + exit);
+
+        Assert.That(view.Terminal.IsAlternateBufferActive, Is.False);
+        Assert.That(view.ViewportY, Is.EqualTo(jump ? view.MaxScrollback : parked));
+        Assert.That(view.IsFollowingTail, Is.EqualTo(jump));
+    }
+
+    [AvaloniaTest]
     public void Win32_commit_stays_with_its_session_when_following_reenters_the_view()
     {
         using var session = new Session(Keystroke);

@@ -19,6 +19,114 @@ public class PointerOptionsTests
 
     [AvaloniaTest]
     [TestCase("normal")]
+    [TestCase("consume-down")]
+    [TestCase("consume-up")]
+    public void Chord_link_click_obeys_local_and_host_ownership(string handling)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("https://example.com \x1b[?1000h\x1b[?1006h");
+        var clicks = 0;
+        mouse.View.UrlClicked += (_, _) => clicks++;
+        mouse.Window.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+        {
+            var kind = e.GetCurrentPoint(mouse.View).Properties.PointerUpdateKind;
+            if ((handling == "consume-down" && kind == PointerUpdateKind.LeftButtonPressed) ||
+                (handling == "consume-up" && kind == PointerUpdateKind.LeftButtonReleased))
+                e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+
+        mouse.Button(MouseButton.Right, true, false);
+        mouse.Chord(PointerUpdateKind.LeftButtonPressed, KeyModifiers.Control);
+        mouse.Chord(PointerUpdateKind.LeftButtonReleased, KeyModifiers.Control, leftHeld: false);
+        Assert.That(clicks, Is.EqualTo(handling == "normal" ? 1 : 0));
+        mouse.Release(); // No stale link should survive a host-consumed release.
+        mouse.Button(MouseButton.Right, false, false);
+        Assert.That(clicks, Is.EqualTo(handling == "normal" ? 1 : 0));
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<2;1;1M\x1b[<2;1;1m"));
+    }
+
+    [AvaloniaTest]
+    [TestCase("left-first")]
+    [TestCase("right-first")]
+    [TestCase("consume-up")]
+    public void Chord_selection_ends_when_left_is_released(string handling)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("select this text\x1b[?1000h\x1b[?1006h");
+        if (handling == "right-first")
+        {
+            mouse.Button(MouseButton.Right, true, false);
+            mouse.Chord(PointerUpdateKind.LeftButtonPressed, Shift);
+        }
+        else
+        {
+            mouse.Press(Shift);
+            mouse.Chord(PointerUpdateKind.RightButtonPressed, KeyModifiers.None);
+        }
+        mouse.Chord(PointerUpdateKind.Other, Shift, 3);
+        var selected = mouse.Selected;
+        Assert.That(selected, Is.Not.Empty);
+        if (handling == "consume-up")
+            mouse.Window.AddHandler(InputElement.PointerMovedEvent, (_, e) =>
+            {
+                if (e.GetCurrentPoint(mouse.View).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonReleased)
+                    e.Handled = true;
+            }, RoutingStrategies.Tunnel);
+        mouse.Chord(PointerUpdateKind.LeftButtonReleased, Shift, 3, leftHeld: false);
+        mouse.Chord(PointerUpdateKind.Other, KeyModifiers.None, 9, leftHeld: false);
+        mouse.Button(MouseButton.Right, false, false);
+        Assert.That(mouse.Selected, Is.EqualTo(selected));
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[<2;1;1M\x1b[<2;1;1m"));
+    }
+
+    [AvaloniaTest]
+    [TestCase(PointerUpdateKind.RightButtonPressed, RawInputModifiers.RightMouseButton)]
+    [TestCase(PointerUpdateKind.MiddleButtonPressed, RawInputModifiers.MiddleMouseButton)]
+    public void A_second_local_button_cannot_take_over_a_left_drag(PointerUpdateKind press, RawInputModifiers other)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("select this text");
+        mouse.Press();
+        mouse.Move(drag: true, x: 26);
+        var selected = mouse.Selected;
+        Assert.That(selected, Is.Not.Empty);
+
+        mouse.Chord(press, KeyModifiers.None, 3, other: other);
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(mouse.Selected, Is.EqualTo(selected));
+        mouse.Chord(PointerUpdateKind.LeftButtonReleased, KeyModifiers.None, 3, leftHeld: false, other: other);
+        mouse.Chord(PointerUpdateKind.Other, KeyModifiers.None, 9, leftHeld: false, other: other);
+        Assert.That(mouse.Selected, Is.EqualTo(selected));
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
+    [AvaloniaTest]
+    [TestCase("capture")]
+    [TestCase("disable")]
+    [TestCase("replace")]
+    public void Chord_reports_finish_with_the_latest_state_of_each_pointer(string ending)
+    {
+        using var mouse = new Mouse();
+        mouse.Write("\x1b[?1000h\x1b[?1006h");
+        var other = new Pointer(Pointer.GetNextFreeId(), PointerType.Touch, false);
+        mouse.Button(MouseButton.Right, true, false);
+        mouse.Chord(PointerUpdateKind.LeftButtonPressed, KeyModifiers.None);
+        mouse.Press(KeyModifiers.Alt, pointer: other);
+        mouse.Chord(PointerUpdateKind.Other, KeyModifiers.Control, 4);
+        const string downs = "\x1b[<2;1;1M\x1b[<0;1;1M\x1b[<8;1;1M";
+        Assert.That(mouse.Sent, Is.EqualTo(downs));
+        if (ending == "replace")
+            mouse.View.AttachConnection(new RecordingConnection());
+        if (ending == "disable")
+            mouse.View.PointerOptions = new() { MouseReporting = false };
+        mouse.LoseCapture();
+        mouse.LoseCapture(other);
+        var ups = ending == "replace" ? "" : "\x1b[<18;5;1m\x1b[<16;5;1m\x1b[<8;1;1m";
+        Assert.That(mouse.Sent, Is.EqualTo(downs + ups));
+    }
+
+    [AvaloniaTest]
+    [TestCase("normal")]
     [TestCase("left-first")]
     [TestCase("consume")]
     [TestCase("capture")]
@@ -564,6 +672,18 @@ public class PointerOptionsTests
                 keys, MouseButton.Left));
 
         public Window Window => _window;
+
+        // Avalonia routes changes between the first down and last up as moves.
+        public void Chord(PointerUpdateKind kind, KeyModifiers keys, double column = 0, bool leftHeld = true,
+            RawInputModifiers other = RawInputModifiers.RightMouseButton)
+        {
+            var state = other;
+            if (leftHeld)
+                state |= RawInputModifiers.LeftMouseButton;
+            var point = new Point(View.GutterWidth + (column + .5) * View.CharWidth, 1);
+            View.RaiseEvent(new PointerEventArgs(InputElement.PointerMovedEvent, View, _pointer, View,
+                point, 0, new PointerPointProperties(state, kind), keys));
+        }
 
         public void Button(MouseButton button, bool down, bool otherHeld)
         {
