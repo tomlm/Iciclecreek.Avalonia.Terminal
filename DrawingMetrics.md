@@ -37,6 +37,5 @@ and set `HollowBlockCursor` to `false` to restore the original drawing behaviour
 `CursorStyle.Block`. Switching to a bar or underline takes effect normally.
 Icon detection uses Unicode ranges, so it cannot distinguish a custom private-use letter from an icon.
 When the backend exposes no ink bounds, the cap uses the text or font-cell height.
-Overline settings act on cells marked as overlined. XTerm.NET 3.0.3 exposes the
-attribute but does not set it from SGR 53. With SGR 53/55 support, the emulator sets
-and clears the attribute directly.
+Overline settings apply to cells marked as overlined. In XTerm.NET 3.0.5, SGR 53
+turns overlining on for subsequent text and SGR 55 turns it off.

@@ -64,40 +64,42 @@ namespace Iciclecreek.Terminal
                 ViewportY = max;
         }
 
-        private (long Top, (BufferLine? Line, long Version)[]? Rows)? _normalReturn;
+        private (TerminalBuffer Buffer, long Top, bool CheckRows)? _normalBaseline;
+        private (BufferLine? Line, long Version)[] _normalRows = [];
 
-        // Called synchronously by the parser. A single read can restore the normal screen
-        // and immediately print on it, before the UI even sees the buffer change.
+        // Sample before writing on the normal screen, or at the first return to it
+        // when starting on the alternate screen. Later switches must not erase
+        // evidence of output earlier in the same read.
         private void NoteNormalReturn()
         {
-            // Keep the first baseline if the read switches screens more than once.
-            if (_normalReturn != null)
+            if (_normalBaseline != null)
                 return;
 
             var buffer = _terminal.Buffer;
             _followBottom = _autoScroll && buffer.IsAtBottom;
-            (BufferLine? Line, long Version)[]? rows = null;
-            if (_autoScroll && !_followBottom && _scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Output))
-            {
-                // A bare restore also moves the cursor. Check live rows, not cursor motion
-                // or the parked viewport, for writes or scrolling after the switch.
-                rows = new (BufferLine?, long)[_terminal.Rows];
-                for (int i = 0; i < rows.Length; i++)
-                {
-                    var line = buffer.GetLine(buffer.YBase + i);
-                    rows[i] = (line, line?.Version ?? 0);
-                }
-            }
-            _normalReturn = (buffer.TrimmedLines + buffer.ViewportY, rows);
-        }
+            bool checkRows = _autoScroll && !_followBottom &&
+                _scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Output);
+            _normalBaseline = (buffer, buffer.TrimmedLines + buffer.ViewportY, checkRows);
+            if (!checkRows)
+                return;
 
-        private bool LiveRowsChanged((BufferLine? Line, long Version)[] rows)
-        {
-            var buffer = _terminal.Buffer;
-            for (int i = 0; i < rows.Length; i++)
+            // Only a parked reader with Output enabled needs to distinguish a
+            // bare switch from a write. A restore alone can move the cursor.
+            if (_normalRows.Length != _terminal.Rows)
+                _normalRows = new (BufferLine?, long)[_terminal.Rows];
+            for (int i = 0; i < _normalRows.Length; i++)
             {
                 var line = buffer.GetLine(buffer.YBase + i);
-                if (line != rows[i].Line || (line?.Version ?? 0) != rows[i].Version)
+                _normalRows[i] = (line, line?.Version ?? 0);
+            }
+        }
+
+        private bool LiveRowsChanged(TerminalBuffer buffer)
+        {
+            for (int i = 0; i < _normalRows.Length; i++)
+            {
+                var line = buffer.GetLine(buffer.YBase + i);
+                if (line != _normalRows[i].Line || (line?.Version ?? 0) != _normalRows[i].Version)
                     return true;
             }
             return false;
@@ -105,45 +107,38 @@ namespace Iciclecreek.Terminal
 
         private (int Max, int Y, bool Alternate, long Top) BeginOutput()
         {
-            // Sampled BEFORE the write. Ordering is the subtle part: once _terminal.Write has run
-            // YBase has already advanced, so a view that genuinely WAS at the tail reads as
-            // not-following and the terminal stops following its own output.
-
-            // Use the emulator's current screen. The UI property follows a buffer switch asynchronously.
-            _normalReturn = null;
+            _normalBaseline = null;
             bool alternate = _terminal.IsAlternateBufferActive;
-            _followBottom = alternate || (_autoScroll && _terminal.Buffer.IsAtBottom);
+            if (alternate)
+                _followBottom = true;
+            else
+                NoteNormalReturn();
+
             var y = _terminal.Buffer.ViewportY;
             return (MaxScrollback, y, alternate, _terminal.Buffer.TrimmedLines + y);
         }
 
         private void ApplyOutputScroll(long top, bool wasAlternate)
         {
-            var restored = _normalReturn;
-            _normalReturn = null;
-            if (_terminal.IsAlternateBufferActive || (wasAlternate && restored == null))
+            var baseline = _normalBaseline;
+            _normalBaseline = null;
+            if (baseline is { } normal)
             {
-                // Never carry the alternate screen's position back to the normal buffer.
-                _followBottom = _terminal.IsAlternateBufferActive || (_autoScroll && _terminal.Buffer.IsAtBottom);
-                return;
-            }
+                // A read can end on the alternate screen. Apply normal output to
+                // its own buffer so the next read can restore the right viewport.
+                var buffer = normal.Buffer;
+                if (!_autoScroll)
+                {
+                    var normalTop = wasAlternate ? normal.Top : top;
+                    buffer.ViewportY = (int)Math.Clamp(normalTop - buffer.TrimmedLines, 0, buffer.YBase);
+                }
+                else if (_followBottom || (normal.CheckRows && LiveRowsChanged(buffer)))
+                    buffer.ScrollToBottom();
 
-            if (restored is { } normal)
-            {
-                top = normal.Top;
-                if (normal.Rows != null && !LiveRowsChanged(normal.Rows))
-                    return;
+                if (normal.CheckRows)
+                    Array.Clear(_normalRows);
             }
-
-            // The emulator itself advances a viewport at the bottom, so disabling auto-scroll
-            // requires restoring the old line, accounting for any ring evictions during this write.
-            if (!_autoScroll)
-                _terminal.Buffer.ViewportY = (int)Math.Clamp(top - _terminal.Buffer.TrimmedLines, 0, MaxScrollback);
-            else if (_followBottom || _scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Output))
-            {
-                _terminal.Buffer.ScrollToBottom();
-                _followBottom = true;
-            }
+            _followBottom = _terminal.IsAlternateBufferActive || (_autoScroll && _terminal.Buffer.IsAtBottom);
         }
 
         /// <summary>Scroll the scrollback up by one screenful. Clamped at the top.</summary>

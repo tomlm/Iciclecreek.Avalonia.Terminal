@@ -36,16 +36,19 @@ namespace Iciclecreek.Terminal
         protected override async void OnPointerPressed(PointerPressedEventArgs e)
         {
             base.OnPointerPressed(e);
-
-            // Request focus when clicked
             Focus();
+            await HandleButtonPressAsync(e).ConfigureAwait(false);
+        }
 
+        private async Task HandleButtonPressAsync(PointerEventArgs e)
+        {
             try
             {
                 var point = e.GetPosition(this);
                 var col = PointerColumn(point.X);
                 var row = PointerRow(point.Y);
 
+                RefreshReportedPresses(e, point);
                 _lastReportedMotion = null;
 
                 // Any press hands selection back to the mouse — a later Shift+arrow re-anchors at the
@@ -78,9 +81,9 @@ namespace Iciclecreek.Terminal
 
                 if (!ShouldReportMouse(e.KeyModifiers))
                 {
-                    // The emulator has one local selection. A second local pointer
-                    // cannot take over the first pointer's pending or active drag.
-                    if (_selectingPointerId is { } owner && owner != e.Pointer.Id)
+                    // Neither a second pointer nor a chorded button may take over
+                    // a pending or active drag or turn it into a clipboard gesture.
+                    if (_selectingPointerId is { } owner && (owner != e.Pointer.Id || button != _selectingButton))
                     {
                         e.Handled = true;
                         return;
@@ -126,7 +129,7 @@ namespace Iciclecreek.Terminal
                     }
 
                     // Determine selection mode based on click count
-                    var clickCount = left ? SelectionClickCount(e, point) : e.ClickCount;
+                    var clickCount = left ? SelectionClickCount(e, point) : (e as PointerPressedEventArgs)?.ClickCount ?? 1;
                     var mode = clickCount switch
                     {
                         2 => XT.Selection.SelectionMode.Word,
@@ -135,6 +138,7 @@ namespace Iciclecreek.Terminal
                     };
 
                     _selectingPointerId = e.Pointer.Id;
+                    _selectingButton = button;
                     if (mode == XT.Selection.SelectionMode.Normal && !ShowCaretOnClick)
                     {
                         // Defer single-click selection until the pointer actually moves;
@@ -186,10 +190,14 @@ namespace Iciclecreek.Terminal
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             base.OnPointerReleased(e);
+            HandleButtonRelease(e, ReleasedButton(e, e.GetCurrentPoint(this).Properties.PointerUpdateKind));
+        }
 
+        private void HandleButtonRelease(PointerEventArgs e, XT.Input.MouseButton button)
+        {
             try
             {
-                var button = ReleasedButton(e, e.GetCurrentPoint(this).Properties.PointerUpdateKind);
+                RefreshReportedPresses(e, e.GetPosition(this));
                 if (ReleaseReportedButton(e, button))
                     return;
 
@@ -211,23 +219,8 @@ namespace Iciclecreek.Terminal
                     return;
                 }
 
-                // If we were selecting, end selection
-                if (_selectingPointerId == e.Pointer.Id)
-                {
-                    if (_pendingSelectionStart.HasValue)
-                    {
-                        // Pointer was never moved after the click — no visible selection was started,
-                        // so just clear the pending state without leaving any caret.
-                        _pendingSelectionStart = null;
-                    }
-                    else
-                    {
-                        _terminal.Selection.EndSelection();
-                    }
-                    _selectingPointerId = null;
+                if (EndPointerSelection(e.Pointer.Id, button))
                     e.Handled = true;
-                    return;
-                }
             }
             catch (Exception ex)
             {
@@ -255,16 +248,17 @@ namespace Iciclecreek.Terminal
                 var pressed = PressedButton(props.PointerUpdateKind);
                 if (pressed != XT.Input.MouseButton.None)
                 {
-                    if (ShouldReportMouse(e.KeyModifiers))
-                        await ReportButtonDownAsync(e, pressed, point, col, row).ConfigureAwait(false);
+                    await HandleButtonPressAsync(e).ConfigureAwait(false);
                     return;
                 }
                 var released = ReleasedButton(e, props.PointerUpdateKind);
                 if (released != XT.Input.MouseButton.None)
                 {
-                    ReleaseReportedButton(e, released);
+                    HandleButtonRelease(e, released);
                     return;
                 }
+
+                RefreshReportedPresses(e, point);
 
                 // If we're selecting, update the selection
                 if (_selectingPointerId == e.Pointer.Id)
@@ -321,7 +315,6 @@ namespace Iciclecreek.Terminal
                     // A host press (including a link or clipboard gesture) never starts an application drag.
                     if (!_reportedPresses.TryGetValue((e.Pointer.Id, button), out var press) || press.Session != SessionId)
                         return;
-                    _reportedPresses[(e.Pointer.Id, button)] = press with { Point = point, Keys = e.KeyModifiers };
                 }
                 else if (!ShouldReportMouse(e.KeyModifiers, hover: true))
                 {
