@@ -42,6 +42,8 @@
     <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.4" />
     <PackageReference Include="Unicode.net" Version="2.0.0" />
     <PackageReference Include="Wcwidth" Version="4.0.1" />
+    <PackageReference Include="Patina.NET" Version="3.0.1" PrivateAssets="all" />
+    <PackageReference Include="Patina.Annotations" Version="3.0.1" />
   </ItemGroup>
   
   <ItemGroup Condition="'$(SolutionName)' != 'Iciclecreek.Avalonia.TerminalWindow.Local'">
