@@ -1999,7 +1999,7 @@ namespace Iciclecreek.Terminal
 
                 // The ink from the glyph's outline, measured once at a size of 1 em. GlyphMetrics
                 // is no help: its Width is the advance and its Height is 0.
-                var probe = new GlyphRun(typeface, 1, char.ConvertFromUtf32(codePoint).AsMemory(),
+                using var probe = new GlyphRun(typeface, 1, char.ConvertFromUtf32(codePoint).AsMemory(),
                                          new[] { new GlyphInfo(glyph, 0, 0) }, baselineOrigin: new Point(0, 0));
                 if (probe.BuildGeometry() is { Bounds: { Width: > 0 } ink })
                     return new FallbackGlyph(typeface, glyph, ink.X, ink.Width);
