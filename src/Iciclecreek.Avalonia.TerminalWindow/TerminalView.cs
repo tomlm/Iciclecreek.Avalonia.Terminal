@@ -3771,8 +3771,7 @@ namespace Iciclecreek.Terminal
                 // Win32 input MODE keeps its precedence unconditionally: that is a different
                 // transport rather than a competing encoding, and a process reading INPUT_RECORDs is
                 // reading them for every key.
-                bool useWin32Format = _terminal.Win32InputMode
-                                      || (isWindows && isEscapeKey && !_terminal.KittyKeyboardActive);
+                bool useWin32Format = _terminal.Win32InputMode;
 
                 if (useWin32Format)
                 {
