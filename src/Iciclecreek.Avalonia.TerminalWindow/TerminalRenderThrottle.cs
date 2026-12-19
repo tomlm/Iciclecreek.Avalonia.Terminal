@@ -63,6 +63,7 @@ namespace Iciclecreek.Terminal
 
         // State
         private static bool _frameScheduled;
+        private static DispatcherTimer? _delayTimer;
         private static DateTime _lastFrame = DateTime.MinValue;
 
         /// <summary>
@@ -101,21 +102,30 @@ namespace Iciclecreek.Terminal
             var now = DateTime.UtcNow;
             var elapsed = now - _lastFrame;
 
-            // If enough time has passed, flush immediately on the UI thread
+            // If enough time has passed, flush immediately on the UI thread at Input priority
+            // so sustained PTY floods never starve Ctrl+C or pointer input.
             if (elapsed >= interval)
             {
-                Dispatcher.UIThread.Post(Flush);
+                Dispatcher.UIThread.Post(Flush, DispatcherPriority.Input);
                 return;
             }
 
-            // Otherwise schedule a delayed flush
+            // Otherwise schedule a delayed flush on a reusable DispatcherTimer (zero async state machine alloc).
             var delay = interval - elapsed;
-
-            Dispatcher.UIThread.Post(async () =>
+            Dispatcher.UIThread.Post(() =>
             {
-                await Task.Delay(delay);
-                Flush();
-            });
+                if (_delayTimer == null)
+                {
+                    _delayTimer = new DispatcherTimer(DispatcherPriority.Input);
+                    _delayTimer.Tick += (_, _) =>
+                    {
+                        _delayTimer.Stop();
+                        Flush();
+                    };
+                }
+                _delayTimer.Interval = delay;
+                _delayTimer.Start();
+            }, DispatcherPriority.Input);
         }
 
         private static void Flush()
