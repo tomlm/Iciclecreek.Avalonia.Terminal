@@ -378,9 +378,11 @@ namespace Iciclecreek.Terminal
             TaskCompletionSource? readerUp = null;
             Action<PtyOptions>? configure = null;
 
+            // The view owns the launch's source from here; CleanupProcess releases it. Taken before the try so
+            // the catch never sees a path on which it was not handed over.
+            _processCts = launchCts;
             try
             {
-                _processCts = launchCts;
                 // NOT reset here: the interlock is armed by InstallConnection, together with the connection
                 // itself. Arming it early opens a window in which the OUTGOING connection is still the live one
                 // AND the flag is clear, which is the same defect with the operands swapped.
