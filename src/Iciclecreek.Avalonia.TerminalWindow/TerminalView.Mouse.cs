@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
@@ -439,6 +439,21 @@ namespace Iciclecreek.Terminal
                     var repeated = string.Concat(Enumerable.Repeat(sequence, Math.Min(Math.Abs(notches), 12)));
                     await SendToPtyAsync(repeated, session: session).ConfigureAwait(false);
                     return;
+                }
+
+                // Alternate Scroll (matches Windows Terminal default): when on the alternate screen
+                // without mouse tracking, translate wheel notches into Up/Down arrow key sequences
+                // so TUI apps and pagers (opencode, less, git log, man) scroll naturally.
+                if (_isAlternateBuffer || _terminal.IsAlternateBufferActive)
+                {
+                    var arrowKey = notches > 0 ? XT.Input.Key.UpArrow : XT.Input.Key.DownArrow;
+                    var arrowSeq = _terminal.GenerateKeyInput(arrowKey, XT.Input.KeyModifiers.None);
+                    if (!string.IsNullOrEmpty(arrowSeq))
+                    {
+                        var repeated = string.Concat(Enumerable.Repeat(arrowSeq, Math.Min(Math.Abs(notches) * 3, 36)));
+                        await SendToPtyAsync(repeated, session: session).ConfigureAwait(false);
+                        return;
+                    }
                 }
             }
 
