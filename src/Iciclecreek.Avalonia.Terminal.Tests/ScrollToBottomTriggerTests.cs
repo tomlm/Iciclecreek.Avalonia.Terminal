@@ -291,6 +291,44 @@ public class ScrollToBottomTriggerTests
     }
 
     [AvaloniaTest]
+    public async Task Reset_relearns_an_unmarked_prompt_on_the_same_row()
+    {
+        using var session = new Session(None);
+        var view = session.View;
+        await session.Push("\u001b[Hlong$ \u001b]133;B\aold");
+        var row = view.Terminal.Buffer.YBase;
+        Assert.That(view.InputStart, Is.EqualTo((row, 6)));
+
+        view.ResetEmulator();
+        Assert.That(view.InputStart, Is.EqualTo((-1, 0)));
+        await session.Push("> ");
+        session.Type("n");
+        Assert.That(view.InputStart, Is.EqualTo((row, 2)));
+        await session.Push("next");
+        session.Press(Key.Home, KeyModifiers.Shift);
+        Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("next"));
+    }
+
+    [AvaloniaTest]
+    public async Task Reset_invalidates_a_pending_select_even_when_the_cursor_is_reused()
+    {
+        using var session = new Session(None);
+        var view = session.View;
+        view.Terminal.Write("\u001b[H$ \u001b]133;B\ahello");
+        view.InputSent += Reset;
+        void Reset(object? sender, string text)
+        {
+            view.InputSent -= Reset;
+            view.ResetEmulator();
+            view.Terminal.Write("changed"); // Same session, row and column as "$ hello".
+        }
+
+        Assert.That(await view.SelectInputAsync(), Is.False);
+        Assert.That(view.CurrentLineText, Is.EqualTo("changed"));
+        Assert.That(view.Terminal.Selection.HasSelection, Is.False);
+    }
+
+    [AvaloniaTest]
     public void A_new_prompt_on_the_same_row_retires_the_old_keyboard_selection()
     {
         using var session = new Session(None);
