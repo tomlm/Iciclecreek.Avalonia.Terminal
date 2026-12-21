@@ -744,21 +744,13 @@ namespace Iciclecreek.Terminal
 
             try
             {
-                // Windows ConPTY limitation: Always send ESCAPE key in Win32 format
-                bool isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
-                bool isEscapeKey = e.Key == Key.Escape;
-                // The Escape exception does NOT apply while Kitty is negotiated. It exists because
-                // ConPTY has no VT sequence for a plain Escape, so Win32 records are the only way to
-                // deliver one -- but an application that asked for CSI-u is not reading VT sequences
-                // for Escape either, it is reading CSI 27 u, and the terminal can send that. Without
-                // this, every Escape on Windows took the Win32 path and a negotiated application
-                // never received the encoding it had asked for.
+                // Key-up records only in Win32 input mode, matching key-down: Escape no longer takes
+                // the Win32 path outside it, so there is no key-down record here to pair with.
                 //
                 // Win32 input MODE keeps its precedence unconditionally: that is a different
                 // transport rather than a competing encoding, and a process reading INPUT_RECORDs is
                 // reading them for every key.
-                bool useWin32Format = _terminal.Win32InputMode
-                                      || (isWindows && isEscapeKey && !_terminal.KittyKeyboardActive);
+                bool useWin32Format = _terminal.Win32InputMode;
 
                 if (useWin32Format)
                 {
