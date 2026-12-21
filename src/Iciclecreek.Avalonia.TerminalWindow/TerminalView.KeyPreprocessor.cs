@@ -101,7 +101,7 @@ public partial class TerminalView
         }
         else
         {
-            if (input.IsKeyUp || IsKeyboardLocked)
+            if (input.IsKeyUp || (IsKeyboardLocked && !IsReadOnly))
                 return true;
             if (handler == null)
             {
@@ -110,13 +110,14 @@ public partial class TerminalView
             }
         }
 
+        var permit = _writePermit;
         var session = SessionId;
         TerminalKey? result = stroke.Press ?? input;
         if (handler != null && (!held || handler == stroke.Handler))
         {
             try { result = handler(input); }
             catch (Exception) { Debug.WriteLine("[TerminalView] Key preprocessor failed"); }
-            if (session != SessionId || _disposed)
+            if (session != SessionId || permit != _writePermit || _disposed)
             {
                 // A first press is not yet in the held set when the callback replaces the session.
                 if (!input.IsKeyUp && IsFocused && !_disposed)

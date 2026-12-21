@@ -113,6 +113,134 @@ public class KeyboardLockTests
     private static string Readable(string s)
         => string.Concat(s.Select(c => c < 0x20 || c == 0x7f ? $"\\x{(int)c:x2}" : c.ToString()));
 
+    [AvaloniaTest]
+    [TestCase("")]
+    [TestCase("\x1b[>15u")]
+    [TestCase("\x1b[?9001h")]
+    public async Task Read_only_keeps_keyboard_selection_local_and_retires_strokes(string mode)
+    {
+        var (view, pty, window) = LiveView();
+        try
+        {
+            Assert.That(view.IsReadOnly, Is.False);
+            view.Terminal.Write(mode + "\x1b]133;B\aabc");
+            Press(view, Key.B, symbol: "b", p: PhysicalKey.B);
+            var before = Quiet(pty);
+            Assert.That(before, Is.Not.Empty);
+            view.IsReadOnly = true;
+            Press(view, Key.Left, KeyModifiers.Shift);
+            Release(view, Key.Left, KeyModifiers.Shift);
+            Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("c"));
+            Press(view, Key.Delete);
+            Release(view, Key.Delete);
+            Press(view, Key.Enter);
+            Release(view, Key.Enter);
+            Press(view, Key.Q, KeyModifiers.Control | KeyModifiers.Alt, "@");
+            Release(view, Key.Q);
+            TypeText(view, "は");
+            Assert.That(await view.CutAsync(), Is.False);
+            Assert.That(await view.SelectInputAsync(), Is.False);
+            Assert.That(await view.CopyAsync(), Is.True);
+            Assert.That(await window.Clipboard!.TryGetTextAsync(), Is.EqualTo("c"));
+            Press(view, Key.A, symbol: "a", p: PhysicalKey.A);
+            view.IsReadOnly = false;
+            TypeText(view, "a");
+            foreach (var (key, symbol, physical) in new[] { (Key.A, "a", PhysicalKey.A), (Key.B, "b", PhysicalKey.B) })
+            {
+                Press(view, key, symbol: symbol, p: physical);
+                Release(view, key, symbol: symbol, p: physical);
+            }
+            Assert.That(Quiet(pty), Is.EqualTo(before));
+            Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("c"));
+            Press(view, Key.A, symbol: "a", p: PhysicalKey.A);
+            Release(view, Key.A, symbol: "a", p: PhysicalKey.A);
+            Assert.That(Quiet(pty)[before.Length..], Is.Not.Empty);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    [TestCase("key")]
+    [TestCase("ime")]
+    [TestCase("win32")]
+    [TestCase("deferred-win32")]
+    public void Locking_during_follow_retires_the_input_even_after_immediate_unlock(string input)
+    {
+        var (view, pty, window) = LiveView();
+        try
+        {
+            view.Terminal.Write(string.Concat(Enumerable.Repeat("line\r\n", view.Terminal.Rows + 10)));
+            if (input is "win32" or "deferred-win32")
+                view.Terminal.Write("\x1b[?9001h");
+            view.ScrollToTop();
+            view.Terminal.Selection.SelectAll();
+            var observed = false;
+            view.PropertyChanged += (_, change) =>
+            {
+                if (change.Property != TerminalView.ViewportYProperty || observed)
+                    return;
+                observed = true;
+                view.IsReadOnly = true;
+                view.IsReadOnly = false;
+            };
+
+            if (input == "key")
+            {
+                Assert.That(Press(view, Key.A, symbol: "a").Handled, Is.True);
+                TypeText(view, "a");
+                Release(view, Key.A);
+            }
+            else
+            {
+                if (input == "deferred-win32")
+                {
+                    view.KeyPreprocessor = _ => null;
+                    Press(view, Key.A, symbol: "a");
+                }
+                Assert.That(TypeText(view, "é").Handled, Is.True);
+            }
+
+            Assert.That(observed, Is.True);
+            Assert.That(Quiet(pty), Is.Empty);
+            Assert.That(view.Terminal.Selection.HasSelection, Is.True);
+            TypeText(view, "z");
+            Assert.That(Quiet(pty), Is.EqualTo(view.Terminal.Win32InputMode
+                ? "\x1b[231;0;122;1;0;1_\x1b[231;0;122;0;0;1_" : "z"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public async Task Read_only_blocks_focus_and_programmatic_input_independently_of_KAM()
+    {
+        var (view, pty, window) = LiveView();
+        try
+        {
+            var sent = "";
+            view.InputSent += (_, text) => sent += text;
+            view.IsReadOnly = true;
+            Lock(view);
+            view.Terminal.Write($"{Esc}[?1004h");
+            var other = ((DockPanel)window.Content!).Children.OfType<Button>().Single();
+            other.Focus();
+            view.Focus();
+            await Task.Run(() => view.SendInputAsync("blocked"));
+            Assert.That(Quiet(pty), Is.Empty);
+            Assert.That(sent, Is.Empty);
+
+            var shortcut = Press(view, Key.F8, KeyModifiers.Meta);
+            Assert.That(shortcut.Handled, Is.False);
+            view.IsReadOnly = false;
+            Release(view, Key.F8);
+            Assert.That(view.Terminal.KeyboardLocked, Is.True);
+            await view.SendInputAsync("host");
+            other.Focus();
+            view.Focus();
+            Assert.That(Quiet(pty), Is.EqualTo($"host{Esc}[O{Esc}[I"));
+        }
+        finally { window.Close(); }
+    }
+
     // ------------------------------------------------------------------ keys
 
     [AvaloniaTest]

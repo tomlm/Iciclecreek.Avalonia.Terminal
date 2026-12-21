@@ -1892,7 +1892,7 @@ namespace Iciclecreek.Terminal
         protected override void OnInitialized()
         {
             if (TemplatedParent is TerminalControl owner && Name == "PART_TerminalView")
-                owner.TransferLaunchInput(this);
+                owner.InitializeInput(this);
 
             // Sync terminal options with styled properties
             var options = Options ?? new XT.Options.TerminalOptions();
@@ -2341,10 +2341,11 @@ namespace Iciclecreek.Terminal
             // The question has to be asked without consuming the answer: TakeKeyboardSelectionDeletion
             // CLEARS the selection as it takes it, so calling it first leaves CopyAsync nothing to copy.
             // A locked keyboard (KAM) cannot send the deletion, so the cut would only be a copy.
-            if (!CanRemoveSelection || IsKeyboardLocked)
+            var permit = _writePermit;
+            if (permit == null || !CanRemoveSelection || IsKeyboardLocked)
                 return false;
 
-            if (!await CopyAsync().ConfigureAwait(false))
+            if (!await CopyAsync() || permit != _writePermit)
                 return false;
 
             var deletion = TakeKeyboardSelectionDeletion();
@@ -2352,7 +2353,7 @@ namespace Iciclecreek.Terminal
                 return false;
 
             await SendToPtyAsync(deletion).ConfigureAwait(false);
-            return true;
+            return permit == _writePermit;
         }
 
         /// <summary>
@@ -2790,6 +2791,9 @@ namespace Iciclecreek.Terminal
             // is still initialising, which is exactly when an object initialiser or a template binding sets
             // this — mirroring after it would silently drop the value and leave the reader following the
             // default forever.
+            if (change.Property == IsReadOnlyProperty)
+                OnReadOnlyChanged(change.GetNewValue<bool>());
+
             if (change.Property == AutoScrollToBottomProperty)
                 _autoScroll = change.GetNewValue<bool>();
             if (change.Property == ScrollToBottomTriggersProperty)
@@ -3627,9 +3631,12 @@ namespace Iciclecreek.Terminal
 
                 // Pressing a bare modifier is not typing.
                 // Ahead of the selection extension, whose anchor is measured against the viewport, and so
-                // ahead of the keyboard lock too: a locked keystroke still returns the view to the tail.
-                if (!IsModifierKey(e.Key) && _scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Keystroke))
-                    FollowTail();
+                // ahead of KAM too. Read-only panes stay parked in scrollback.
+                if (_writePermit is { } permit && !IsModifierKey(e.Key) && !FollowTailForInput(permit))
+                {
+                    original.Handled = true;
+                    return;
+                }
 
                 // Shift + navigation extends a selection in the buffer rather than sending the modified
                 // cursor sequence (ESC[1;2C and friends), which no interactive shell binds — zsh just
@@ -3641,6 +3648,11 @@ namespace Iciclecreek.Terminal
                     ClaimKey(original);
                     return;
                 }
+
+                // Let the host handle its own shortcuts, including the unlock gesture.
+                // Stop before consuming a selection or recording a protocol key-down.
+                if (IsReadOnly)
+                    return;
 
                 // Keyboard Action Mode: the application has locked the keyboard, so from here on nothing
                 // is encoded. Above this line are the gestures that act on the view or the clipboard:
@@ -3961,7 +3973,7 @@ namespace Iciclecreek.Terminal
         /// <para>What is left is only the write itself failing, which nothing can predict.</para>
         /// </remarks>
         private bool CanCut
-            => CanRemoveSelection
+            => !IsReadOnly && CanRemoveSelection
                && !IsKeyboardLocked
                && TopLevel.GetTopLevel(this)?.Clipboard is not null
                && !string.IsNullOrEmpty(_terminal.Selection.GetSelectionText())
@@ -4073,6 +4085,16 @@ namespace Iciclecreek.Terminal
             return floor;
         }
 
+        // ViewportY observers run synchronously and can replace the session or lock
+        // and immediately unlock the pane. Neither action may revive this input.
+        private bool FollowTailForInput(object permit)
+        {
+            var session = SessionId;
+            if (_scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Keystroke))
+                FollowTail();
+            return permit == _writePermit && session == SessionId;
+        }
+
         protected override async void OnTextInput(TextInputEventArgs e)
         {
             // Only process input if this terminal has focus
@@ -4099,7 +4121,8 @@ namespace Iciclecreek.Terminal
             // A deletion the key-down already took is dropped with the text. The lock flips on the
             // reader thread and can land between the two; left pending, the deletion would ride out
             // with the next composed text after the unlock, erasing characters nobody selected.
-            if (IsKeyboardLocked)
+            var permit = _writePermit;
+            if (permit == null || IsKeyboardLocked)
             {
                 _strokeText = default;
                 _win32RecordSentForThisStroke = false;
@@ -4145,21 +4168,27 @@ namespace Iciclecreek.Terminal
                 // A deferred press left selection editing and following to this commit.
                 if (!deferred)
                 {
-                    // Following can notify a host that detaches and reattaches the same PTY.
                     var session = SessionId;
-                    if (_scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Keystroke))
-                        FollowTail();
-                    if (session == SessionId)
+                    if (FollowTailForInput(permit))
                         await SendToPtyAsync(Win32TextRecords(e.Text!), to: ptyConnection, session: session).ConfigureAwait(false);
                     return;
                 }
+            }
+
+            // Following must not turn an offscreen selection into an editable one.
+            var canReplace = CanRemoveSelection;
+            if (!FollowTailForInput(permit))
+            {
+                e.Handled = true;
+                return;
             }
 
             // Typing over a selection replaces it; failing that, the selection is simply dropped. The
             // anchor goes either way — see OnKeyDown.
             NoteInputStart();
 
-            var replaceKeys = _pendingReplaceKeys.Length > 0 ? _pendingReplaceKeys : TakeKeyboardSelectionDeletion();
+            var replaceKeys = _pendingReplaceKeys.Length > 0 ? _pendingReplaceKeys
+                : canReplace ? TakeKeyboardSelectionDeletion() : string.Empty;
             _pendingReplaceKeys = string.Empty;
             if (replaceKeys.Length == 0)
             {
@@ -4171,10 +4200,6 @@ namespace Iciclecreek.Terminal
                     RequestPaint();
                 }
             }
-
-            // Composed text can arrive without a KeyDown.
-            if (_scrollToBottomTriggers.HasFlag(ScrollToBottomTriggers.Keystroke))
-                FollowTail();
 
             try
             {
@@ -4273,6 +4298,8 @@ namespace Iciclecreek.Terminal
         private async void OnTerminalDataReceived(object? sender, XT.Events.TerminalEvents.DataEventArgs e)
         {
             // Terminal wants to send data (typically in response to device status queries, etc.)
+            if (Dispatcher.UIThread.CheckAccess() && _replyPermit is { } permit && permit != _writePermit)
+                return;
             await SendToPtyAsync(e.Data).ConfigureAwait(false);
         }
 
@@ -5238,7 +5265,7 @@ namespace Iciclecreek.Terminal
             /// </summary>
             public override void SetPreeditText(string? preeditText)
             {
-                _preeditText = preeditText;
+                _preeditText = _view.IsReadOnly ? null : preeditText;
                 _view.RequestInvalidate();
             }
 
@@ -5255,8 +5282,7 @@ namespace Iciclecreek.Terminal
                 // cursorPos (position of IME cursor within the composition string) is intentionally
                 // not used: the terminal renders preedit as a simple underlined text overlay and
                 // does not support a separate cursor inside the composition window.
-                _preeditText = preeditText;
-                _view.RequestInvalidate();
+                SetPreeditText(preeditText);
             }
 
             /// <summary>

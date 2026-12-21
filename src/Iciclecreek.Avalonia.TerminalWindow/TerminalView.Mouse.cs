@@ -169,6 +169,8 @@ namespace Iciclecreek.Terminal
             }
         }
 
+        private bool _resetMouseOnHover;
+
         private Task ReportButtonDownAsync(PointerEventArgs e, XT.Input.MouseButton button, Point point, int col, int row)
         {
             _lastClick = null;
@@ -183,6 +185,7 @@ namespace Iciclecreek.Terminal
             if (string.IsNullOrEmpty(sequence))
                 return Task.CompletedTask;
 
+            _resetMouseOnHover = false;
             _reportedPresses[key] = new(session, button, point, e.KeyModifiers);
             return SendToPtyAsync(sequence, session: session);
         }
@@ -346,6 +349,15 @@ namespace Iciclecreek.Terminal
                 if (_lastReportedMotion == here)
                     return;
 
+                // XTerm remembers the last down even after we retire our presses. Feed
+                // the encoder a local up, discarding its bytes. Wait for motion tracking
+                // because X10 and disabled tracking ignore up events altogether.
+                if (_resetMouseOnHover && !dragging && _terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.AnyEvent)
+                {
+                    _terminal.GenerateMouseEvent(XT.Input.MouseButton.None, col, row, XT.Input.MouseEventType.Up);
+                    _resetMouseOnHover = false;
+                }
+
                 var sequence = _terminal.GenerateMouseEvent(button, col, row, pixelX, pixelY, eventType, modifiers);
                 if (!string.IsNullOrEmpty(sequence))
                 {
@@ -401,10 +413,11 @@ namespace Iciclecreek.Terminal
                 return;
 
             var session = SessionId;
+            var permit = _writePermit;
             var multiplier = WheelMultiplier(e);
             if (vertical != 0)
                 e.Handled = true;
-            if (_disposed || session != SessionId)
+            if (_disposed || session != SessionId || permit != _writePermit)
                 return;
 
             // Horizontal movement is used only where something consumes it: a report to an
@@ -437,7 +450,8 @@ namespace Iciclecreek.Terminal
         /// included: an application tracking the mouse reads arrows as cursor movement, not scrolling.
         /// </summary>
         private bool AlternateScrolls
-            => _terminal.IsAlternateBufferActive
+            => !IsReadOnly
+               && _terminal.IsAlternateBufferActive
                && _terminal.AlternateScroll
                && _terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.None
                && IsLive;

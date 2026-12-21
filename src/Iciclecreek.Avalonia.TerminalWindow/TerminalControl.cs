@@ -621,6 +621,31 @@ namespace Iciclecreek.Terminal
         /// <summary>Pastes text from the clipboard into the terminal.</summary>
         public Task PasteAsync() => _terminalView?.PasteAsync() ?? Task.CompletedTask;
 
+        /// <inheritdoc cref="TerminalView.IsReadOnlyProperty"/>
+        public static readonly StyledProperty<bool> IsReadOnlyProperty =
+            TerminalView.IsReadOnlyProperty.AddOwner<TerminalControl>();
+
+        private volatile bool _isReadOnly;
+
+        /// <inheritdoc cref="IsReadOnlyProperty"/>
+        public bool IsReadOnly
+        {
+            get => _isReadOnly;
+            set => SetValue(IsReadOnlyProperty, value);
+        }
+
+        protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+        {
+            if (change.Property == IsReadOnlyProperty)
+            {
+                _isReadOnly = change.GetNewValue<bool>();
+                if (_isReadOnly)
+                    TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
+                _terminalView?.SetCurrentValue(TerminalView.IsReadOnlyProperty, _isReadOnly);
+            }
+            base.OnPropertyChanged(change);
+        }
+
         private byte[]? _pendingLaunchInput;
         private bool _disposed;
 
@@ -636,13 +661,17 @@ namespace Iciclecreek.Terminal
             }
 
             TerminalView.ClearLaunchInput(ref _pendingLaunchInput);
-            if (!bytes.IsEmpty)
+            if (!IsReadOnly && !bytes.IsEmpty)
                 _pendingLaunchInput = bytes.ToArray();
         }
 
         // Either OnApplyTemplate or the part's initialization can run first. Move the
         // snapshot just once, before even a LaunchBeforeLoaded spawn can consume it.
-        internal void TransferLaunchInput(TerminalView view) => view.AdoptLaunchInput(ref _pendingLaunchInput);
+        internal void InitializeInput(TerminalView view)
+        {
+            view.SetCurrentValue(TerminalView.IsReadOnlyProperty, IsReadOnly);
+            view.AdoptLaunchInput(ref _pendingLaunchInput);
+        }
 
         /// <inheritdoc cref="TerminalView.AttachConnection"/>
         /// <exception cref="InvalidOperationException">The template has not been applied yet.</exception>
@@ -1176,7 +1205,7 @@ namespace Iciclecreek.Terminal
 
             if (_terminalView != null)
             {
-                TransferLaunchInput(_terminalView);
+                InitializeInput(_terminalView);
                 _terminalView.Options = Options ?? new XTerm.Options.TerminalOptions();
                 _terminalView.PropertyChanged += OnTerminalViewPropertyChanged;
                 _terminalView.ProcessExited += OnTerminalViewProcessExited;

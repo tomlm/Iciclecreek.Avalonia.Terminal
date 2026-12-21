@@ -253,6 +253,56 @@ public class PasteRequestedTests
         finally { window.Close(); }
     }
 
+    [AvaloniaTest]
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Read_only_refuses_new_and_deferred_pastes_without_consuming_selection(bool announced)
+    {
+        var (view, pty, window) = await LiveView("pasted");
+        try
+        {
+            view.Terminal.Write($"{Esc}]133;B\aabc" + (announced ? $"{Esc}[?5522h" : $"{Esc}[?2004h"));
+            SendKey(view, Key.Left, KeyModifiers.Shift);
+            IDisposable? deferral = null;
+            var seen = Record(view, e => { if (deferral == null) deferral = e.GetDeferral(); });
+            var pending = view.PasteAsync();
+            Assert.That(deferral, Is.Not.Null);
+            view.IsReadOnly = true;
+            await view.PasteAsync();
+            Assert.That(seen, Has.Count.EqualTo(1));
+            view.IsReadOnly = false;
+            deferral!.Dispose();
+            await pending;
+            Assert.That(Quiet(pty), Is.Empty);
+            Assert.That(view.Terminal.Selection.GetSelectionText(), Is.EqualTo("c"));
+
+            await view.PasteAsync();
+            Assert.That(pty.Written, Does.Contain(announced ? "5522;type=read:status=OK" : $"{Esc}[200~pasted{Esc}[201~"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public async Task A_reentrant_lock_drops_the_whole_paste_announcement()
+    {
+        var (view, pty, window) = await LiveView("pasted");
+        try
+        {
+            view.Terminal.Write($"{Esc}[?5522h");
+            var events = 0;
+            view.InputSent += (_, _) =>
+            {
+                if (++events != 1) return;
+                view.IsReadOnly = true;
+                view.IsReadOnly = false;
+            };
+            await view.PasteAsync();
+            Assert.That(events, Is.EqualTo(1));
+            Assert.That(Quiet(pty), Is.Empty);
+        }
+        finally { window.Close(); }
+    }
+
     // ---- the session it was meant for --------------------------------------------------------------
 
     /// <summary>
