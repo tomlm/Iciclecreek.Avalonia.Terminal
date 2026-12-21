@@ -753,6 +753,95 @@ public class PointerOptionsTests
         Assert.That(mouse.Sent, Is.Not.Empty);
     }
 
+    [AvaloniaTest]
+    public void Fractions_do_not_pay_from_local_scrolling_or_one_screen_into_alternate_scroll_keys()
+    {
+        using var mouse = new Mouse();
+        mouse.View.AlternateScrollKeysPerNotch = 1;   // keys and lines in different units, as on Windows
+        mouse.Wheel(.3);                              // .9 of a local line, kept for local scrolling
+        mouse.Write(AltScreen);
+        mouse.Wheel(.3);                              // .3 of a key; a shared total made it 1.2, an arrow
+        Assert.That(mouse.Sent, Is.Empty);
+
+        // Nor across alternate-screen sessions: one program's remainder is not the next one's key.
+        mouse.Wheel(.6);                              // .9 of a key
+        mouse.Write("\x1b[?1049l" + AltScreen);
+        mouse.Wheel(.3);
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
+    // ------------------------------------------------------- Horizontal wheel
+
+    [AvaloniaTest]
+    [TestCase("tracking")]
+    [TestCase("x10")]
+    public void The_horizontal_wheel_is_reported_as_buttons_66_and_67_to_a_tracking_application(string mode)
+    {
+        using var mouse = new Mouse();
+        mouse.Write(mode == "x10" ? "\x1b[?9h" : Track);
+        mouse.WheelXY(1, 0);
+        mouse.WheelXY(-1, 0);
+        Assert.That(mouse.Sent, Is.EqualTo(mode == "x10" ? "" : "\x1b[<66;1;1M\x1b[<67;1;1M"));
+    }
+
+    [AvaloniaTest]
+    public void On_the_alternate_screen_the_horizontal_wheel_sends_left_and_right_keys()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen);
+        mouse.WheelXY(1, 0);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[D\x1b[D\x1b[D"));
+        mouse.WheelXY(-1, 0);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[D\x1b[D\x1b[D\x1b[C\x1b[C\x1b[C"));
+    }
+
+    [AvaloniaTest]
+    public void A_diagonal_stroke_sends_both_axes()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen);
+        mouse.WheelXY(-1, 1);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A\x1b[A\x1b[A\x1b[C\x1b[C\x1b[C"));
+    }
+
+    [AvaloniaTest]
+    public void Each_axis_keeps_its_own_fractions()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen);
+        mouse.WheelXY(0, .25);   // three quarters of a key up
+        mouse.WheelXY(.25, 0);   // and three quarters of a key left, which must not add to it
+        Assert.That(mouse.Sent, Is.Empty);
+        mouse.WheelXY(0, .25);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A"));
+        mouse.WheelXY(.25, 0);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A\x1b[D"));
+    }
+
+    [AvaloniaTest]
+    public void A_locked_keyboard_drops_horizontal_alternate_scroll_keys_too()
+    {
+        using var mouse = new Mouse();
+        mouse.View.Terminal.Options.KeyboardActionModeAllowed = true;
+        mouse.Write(AltScreen + "\x1b[2h");
+        mouse.WheelXY(1, 0);
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
+    [AvaloniaTest]
+    public void An_unused_horizontal_wheel_is_left_unhandled_for_an_enclosing_scroller()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        var args = mouse.WheelXY(1, 0);
+        Assert.That(args.Handled, Is.False);
+        Assert.That(mouse.Sent, Is.Empty);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before));
+
+        mouse.Write(AltScreen);
+        Assert.That(mouse.WheelXY(1, 0).Handled, Is.True);
+    }
+
     private sealed class Mouse : IDisposable
     {
         private readonly Window _window;
@@ -868,8 +957,15 @@ public class PointerOptionsTests
                 new Point(x, 1), 0, new PointerPointProperties(drag ? RawInputModifiers.LeftMouseButton :
                     RawInputModifiers.None, PointerUpdateKind.Other), keys));
 
-        public void Wheel(double delta, KeyModifiers keys = default) =>
-            View.RaiseEvent(new PointerWheelEventArgs(View, _pointer, View, new Point(1, 1), 0,
-                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.Other), keys, new Vector(0, delta)));
+        public void Wheel(double delta, KeyModifiers keys = default) => WheelXY(0, delta, keys);
+
+        /// <summary>A wheel event on both axes; positive X is a scroll to the left, as Avalonia reports it.</summary>
+        public PointerWheelEventArgs WheelXY(double x, double y, KeyModifiers keys = default)
+        {
+            var args = new PointerWheelEventArgs(View, _pointer, View, new Point(1, 1), 0,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.Other), keys, new Vector(x, y));
+            View.RaiseEvent(args);
+            return args;
+        }
     }
 }

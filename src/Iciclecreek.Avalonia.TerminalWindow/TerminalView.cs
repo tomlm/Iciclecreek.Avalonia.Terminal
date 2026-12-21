@@ -331,6 +331,9 @@ namespace Iciclecreek.Terminal
         // lines, so carry the remainder across events instead.
         private double _wheelResidual;      // local scrollback path
         private double _wheelResidualApp;   // mouse-reporting path (alt-buffer apps: less, vim, htop)
+        private double _wheelResidualKeys;  // vertical alternate-scroll arrows, counted in keys not lines
+        private double _wheelResidualX;     // horizontal alternate-scroll arrows
+        private double _wheelResidualAppX;  // horizontal mouse reports
 
         // Also consulted during a write, when a ring trim would otherwise shift a parked viewport.
         private bool _followBottom = true;
@@ -4214,6 +4217,11 @@ namespace Iciclecreek.Terminal
                     // over is gone.
                     ClearLocalGestures();
                     _lastReportedMotion = null;
+
+                    // Alternate-scroll fractions belong to the screen they were spun on, like the
+                    // selection: a remainder left by one full-screen program must not become an
+                    // arrow key in the next one.
+                    _wheelResidualKeys = _wheelResidualX = 0;
 
                     RaisePropertyChanged(IsAlternateBufferProperty, oldValue, _isAlternateBuffer);
                 }

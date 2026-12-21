@@ -5,12 +5,15 @@ namespace Iciclecreek.Terminal;
 
 /// <summary>Mouse reporting, scrolling and selection settings for a terminal.</summary>
 /// <remarks>
-/// The local and application wheel paths keep separate fractions. Reversing direction drops
-/// that path's remainder. Changing options clears both remainders and the custom click count.
-/// Application reports retain the limit of twelve per event. Press-only tracking scrolls locally.
-/// On the alternate screen with no mouse tracking, the wheel sends cursor up and down keys
-/// (alternate scroll, DECSET 1007) unless the application turned that off; set
-/// <see cref="XTerm.Terminal.AlternateScrollDefault"/> on the view's terminal to change the default.
+/// The local and application wheel paths keep separate fractions, and so do the two axes.
+/// Reversing direction drops that path's remainder. Changing options clears every remainder and
+/// the custom click count. Application reports retain the limit of twelve per event, horizontal
+/// ones (buttons 66 and 67) included. Press-only tracking scrolls locally.
+/// On the alternate screen with no mouse tracking, the wheel sends cursor keys, up and down for
+/// the vertical wheel and left and right for the horizontal one (alternate scroll, DECSET 1007),
+/// unless the application turned that off; set <see cref="XTerm.Terminal.AlternateScrollDefault"/>
+/// on the view's terminal to change the default. A horizontal wheel that neither of those takes is
+/// left unhandled, for a scroller around the terminal.
 /// </remarks>
 /// <example>
 /// <code>
@@ -42,7 +45,7 @@ public sealed record TerminalPointerOptions
     public bool? MouseShiftCapture { get; init; }
 
     /// <summary>
-    /// Scale vertical wheel deltas before accumulating fractional steps. One notch normally
+    /// Scale wheel deltas, on both axes, before accumulating fractional steps. One notch normally
     /// scrolls three local lines, sends one application report, or sends cursor keys on the
     /// alternate screen (one on Windows, as Windows Terminal does; three elsewhere, as Ghostty
     /// does). Zero consumes the wheel silently.

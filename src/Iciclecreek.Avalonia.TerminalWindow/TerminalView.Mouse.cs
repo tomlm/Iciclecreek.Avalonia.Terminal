@@ -395,18 +395,64 @@ namespace Iciclecreek.Terminal
         {
             base.OnPointerWheelChanged(e);
 
-            if (!double.IsFinite(e.Delta.Y) || e.Delta.Y == 0)
+            var vertical = double.IsFinite(e.Delta.Y) ? e.Delta.Y : 0;
+            var horizontal = double.IsFinite(e.Delta.X) ? e.Delta.X : 0;
+            if (vertical == 0 && horizontal == 0)
                 return;
 
             var session = SessionId;
-            var delta = e.Delta.Y * WheelMultiplier(e);
-            e.Handled = true;
-            if (_disposed || session != SessionId || delta == 0)
+            var multiplier = WheelMultiplier(e);
+            if (vertical != 0)
+                e.Handled = true;
+            if (_disposed || session != SessionId || multiplier == 0)
                 return;
 
-            // X10 accepts only presses. Choose the local accumulator before consuming any
-            // fractions that cannot become application reports.
-            if (ShouldReportMouse(e.KeyModifiers) && _terminal.MouseTrackingMode != XT.Input.MouseTrackingMode.X10)
+            // Horizontal movement is used only where something consumes it: a report to an
+            // application tracking the mouse, or alternate-scroll arrows. There is no horizontal
+            // viewport to scroll locally, so anything else is left unhandled, as it always was,
+            // for a scroller the host may have wrapped around the terminal.
+            var useHorizontal = horizontal != 0 && (ReportsWheel(e.KeyModifiers) || AlternateScrolls);
+            if (useHorizontal)
+                e.Handled = true;
+
+            var point = e.GetPosition(this);
+            var text = WheelAxis(vertical * multiplier, vertical: true, e.KeyModifiers, point)
+                     + (useHorizontal ? WheelAxis(horizontal * multiplier, vertical: false, e.KeyModifiers, point) : "");
+            if (text.Length > 0)
+                await SendToPtyAsync(text, session: session).ConfigureAwait(false);
+        }
+
+        /// <summary>Whether the wheel goes to the application as reports. X10 accepts only presses.</summary>
+        private bool ReportsWheel(KeyModifiers keys)
+            => ShouldReportMouse(keys) && _terminal.MouseTrackingMode != XT.Input.MouseTrackingMode.X10;
+
+        /// <summary>
+        /// Alternate scroll (DECSET 1007). The alternate screen has no scrollback, so scrolling locally
+        /// does nothing there; a pager or full-screen program that never asked for the mouse scrolls by
+        /// cursor keys instead. Not under any mouse tracking, press-only X10 and host-disabled reporting
+        /// included: an application tracking the mouse reads arrows as cursor movement, not scrolling.
+        /// </summary>
+        private bool AlternateScrolls
+            => _terminal.IsAlternateBufferActive
+               && _terminal.AlternateScroll
+               && _terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.None
+               && IsLive;
+
+        /// <summary>
+        /// One axis of a wheel event: the bytes it sends, or empty. The vertical axis scrolls the local
+        /// viewport when neither the application nor alternate scroll takes it.
+        /// </summary>
+        /// <remarks>
+        /// Each axis keeps its own fractions, so a diagonal trackpad stroke does not pay one axis's
+        /// remainder into the other. A positive horizontal delta is a scroll to the LEFT, as Avalonia's
+        /// own ScrollViewer reads it (its offset moves by -Delta.X): wheel button 66 and the left arrow.
+        /// </remarks>
+        private string WheelAxis(double delta, bool vertical, KeyModifiers keys, Point point)
+        {
+            if (delta == 0)
+                return string.Empty;
+
+            if (ReportsWheel(keys))
             {
                 // The app owns the wheel — report NOTCHES to it, and notches are what Delta.Y already
                 // counts: one per detent. Accumulate so a trackpad's fractional stream turns into whole
@@ -418,68 +464,70 @@ namespace Iciclecreek.Terminal
                 // reports and applies its own step. Scaling it sent three reports per detent, tripling the
                 // scroll speed of every mouse-tracking application — vim, less, htop — against a baseline
                 // of exactly one.
-                var notches = TakeWheelSteps(ref _wheelResidualApp, delta);
+                ref var residual = ref vertical ? ref _wheelResidualApp : ref _wheelResidualAppX;
+                var notches = TakeWheelSteps(ref residual, delta);
                 if (notches == 0)
-                    return;
+                    return string.Empty;
 
-                var point = e.GetPosition(this);
                 var col = PointerColumn(point.X);
                 var row = PointerRow(point.Y);
-                var modifiers = ConvertAvaloniaModifiers(e.KeyModifiers);
+                var modifiers = ConvertAvaloniaModifiers(keys);
 
                 var pixelX = PointerPixelX(point.X);
                 var pixelY = PointerPixelY(point.Y);
 
-                var button = notches > 0 ? XT.Input.MouseButton.WheelUp : XT.Input.MouseButton.WheelDown;
-                var eventType = notches > 0 ? XT.Input.MouseEventType.WheelUp : XT.Input.MouseEventType.WheelDown;
+                var (button, eventType) = (vertical, notches > 0) switch
+                {
+                    (true, true) => (XT.Input.MouseButton.WheelUp, XT.Input.MouseEventType.WheelUp),
+                    (true, false) => (XT.Input.MouseButton.WheelDown, XT.Input.MouseEventType.WheelDown),
+                    (false, true) => (XT.Input.MouseButton.WheelLeft, XT.Input.MouseEventType.WheelLeft),
+                    (false, false) => (XT.Input.MouseButton.WheelRight, XT.Input.MouseEventType.WheelRight),
+                };
 
                 var sequence = _terminal.GenerateMouseEvent(button, col, row, pixelX, pixelY, eventType, modifiers);
                 if (!string.IsNullOrEmpty(sequence))
-                {
-                    var repeated = string.Concat(Enumerable.Repeat(sequence, Math.Min(Math.Abs(notches), 12)));
-                    await SendToPtyAsync(repeated, session: session).ConfigureAwait(false);
-                    return;
-                }
+                    return string.Concat(Enumerable.Repeat(sequence, Math.Min(Math.Abs(notches), 12)));
             }
 
-            // Alternate scroll (DECSET 1007). The alternate screen has no scrollback, so scrolling
-            // locally does nothing there; a pager or full-screen program that never asked for the
-            // mouse scrolls by cursor keys instead, AlternateScrollKeysPerNotch of them. Not under any
-            // mouse tracking, press-only X10 and host-disabled reporting included: an application
-            // tracking the mouse reads arrows as cursor movement, not as scrolling.
-            if (_terminal.IsAlternateBufferActive
-                && _terminal.AlternateScroll
-                && _terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.None
-                && IsLive)
+            if (AlternateScrolls)
             {
                 // The arrows are keystrokes, so a keyboard the application locked (KAM) drops them.
                 // The emulator refuses its own generators while locked, but the Win32 records are
                 // built here, so without this they alone got through. Checked before accumulating,
                 // so notches spun while locked are not replayed after the unlock.
                 if (IsKeyboardLocked)
-                    return;
+                    return string.Empty;
 
                 var keysPerNotch = AlternateScrollKeysPerNotch;
-                var lines = TakeWheelSteps(ref _wheelResidual, delta * keysPerNotch);
+                // Its own totals, not the local scrollback's: those count lines (three a notch) and
+                // these count keys (one a notch on Windows), so a remainder carried from one into the
+                // other would come out as a keystroke nobody scrolled for.
+                ref var residual = ref vertical ? ref _wheelResidualKeys : ref _wheelResidualX;
+                var lines = TakeWheelSteps(ref residual, delta * keysPerNotch);
                 if (lines == 0)
-                    return;
+                    return string.Empty;
 
                 // Through the synthetic-key encoder, so the arrows arrive as INPUT_RECORDs under
                 // Win32 input mode and as CSI-u under a negotiated Kitty protocol, like a real key.
-                var arrow = lines > 0
-                    ? EncodeSyntheticKey(Key.Up, XT.Input.Key.UpArrow, "ArrowUp")
-                    : EncodeSyntheticKey(Key.Down, XT.Input.Key.DownArrow, "ArrowDown");
-                if (arrow.Length > 0)
+                var arrow = (vertical, lines > 0) switch
                 {
-                    // Capped at twelve notches' worth, the application path's limit per event.
-                    var repeated = string.Concat(Enumerable.Repeat(arrow, Math.Min(Math.Abs(lines), 12 * keysPerNotch)));
-                    await SendToPtyAsync(repeated, session: session).ConfigureAwait(false);
-                }
-                return;
+                    (true, true) => EncodeSyntheticKey(Key.Up, XT.Input.Key.UpArrow, "ArrowUp"),
+                    (true, false) => EncodeSyntheticKey(Key.Down, XT.Input.Key.DownArrow, "ArrowDown"),
+                    (false, true) => EncodeSyntheticKey(Key.Left, XT.Input.Key.LeftArrow, "ArrowLeft"),
+                    (false, false) => EncodeSyntheticKey(Key.Right, XT.Input.Key.RightArrow, "ArrowRight"),
+                };
+
+                // Capped at twelve notches' worth, the application path's limit per event.
+                return arrow.Length == 0
+                    ? string.Empty
+                    : string.Concat(Enumerable.Repeat(arrow, Math.Min(Math.Abs(lines), 12 * keysPerNotch)));
             }
 
-            // A positive wheel delta moves the viewport toward older lines.
-            ScrollLines(-TakeWheelSteps(ref _wheelResidual, delta * 3));
+            // A positive wheel delta moves the viewport toward older lines. There is no horizontal
+            // viewport, so a horizontal delta does nothing here.
+            if (vertical)
+                ScrollLines(-TakeWheelSteps(ref _wheelResidual, delta * 3));
+            return string.Empty;
         }
 
         /// <summary>
