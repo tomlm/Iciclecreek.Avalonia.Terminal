@@ -184,4 +184,34 @@ public class RenderThrottleTimerTests
         }
         finally { Restore(); }
     }
+
+    [AvaloniaTest]
+    public void A_flush_is_not_starved_by_sustained_default_priority_work()
+    {
+        try
+        {
+            Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "sanity: no frame left in flight");
+
+            Field("_lastFrame").SetValue(null, DateTime.MinValue);   // the immediate path: a posted flush
+            new Border().RequestInvalidate();
+
+            // Sustained output: Default-priority work that keeps re-posting itself, as the view's per-chunk
+            // scrollbar update and OutputReceived do. A flush below Default waits until it stops.
+            var runs = 0;
+            int? flushedAt = null;
+            void Chunk()
+            {
+                runs++;
+                if (flushedAt == null && !FrameScheduled)
+                    flushedAt = runs;
+                if (runs < 50)
+                    Dispatcher.UIThread.Post(Chunk, DispatcherPriority.Default);
+            }
+            Dispatcher.UIThread.Post(Chunk, DispatcherPriority.Default);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.That(flushedAt, Is.Not.Null, "the flush waited until the output stopped");
+        }
+        finally { Restore(); }
+    }
 }

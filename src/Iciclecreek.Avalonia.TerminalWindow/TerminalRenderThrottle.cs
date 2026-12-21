@@ -115,12 +115,13 @@ namespace Iciclecreek.Terminal
             var now = DateTime.UtcNow;
             var elapsed = now - _lastFrame;
 
-            // Flushes run at Input priority, one step below Default, so the dispatcher handles pending OS input
-            // (a Ctrl+C, a click) before a flush queued during a flood of output. Flush itself only invalidates;
-            // the repaint it leads to still runs at Render, above both.
+            // Everything here runs at Default priority, NOT below it. During a flood of output the view posts
+            // Default-priority work for nearly every chunk (the scrollbar update, OutputReceived), and the
+            // dispatcher always runs a higher priority first: a flush at Input waited behind all of it, so the
+            // terminal stopped repainting until the output slowed. At Default it takes its turn in order.
             if (elapsed >= interval)
             {
-                dispatcher.Post(FlushPosted, dispatcher, DispatcherPriority.Input);
+                dispatcher.Post(FlushPosted, dispatcher, DispatcherPriority.Default);
                 return;
             }
 
@@ -134,12 +135,12 @@ namespace Iciclecreek.Terminal
                 // to the dispatcher this frame is scheduled on.
                 if (_delayTimer?.Dispatcher != dispatcher)
                 {
-                    _delayTimer = new DispatcherTimer(DispatcherPriority.Input, dispatcher);
+                    _delayTimer = new DispatcherTimer(DispatcherPriority.Default, dispatcher);
                     _delayTimer.Tick += OnDelayElapsed;
                 }
                 _delayTimer.Interval = delay;
                 _delayTimer.Start();
-            }, DispatcherPriority.Input);
+            }, DispatcherPriority.Default);
         }
 
         private static void OnDelayElapsed(object? sender, EventArgs e)
