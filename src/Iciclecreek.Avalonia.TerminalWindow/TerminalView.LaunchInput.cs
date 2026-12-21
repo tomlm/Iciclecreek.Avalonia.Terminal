@@ -17,6 +17,7 @@ public partial class TerminalView
     /// the pending input and another call replaces it.
     /// </summary>
     /// <remarks>
+    /// Read-only mode discards pending bytes and ignores new ones.
     /// The next launch attempt consumes the copy even on failure. Attaching an existing connection,
     /// detaching or disposing discards pending input. Delivery is best effort and independent of
     /// launch completion and <see cref="ShellReady"/>. No encoding, newline or <see cref="InputSent"/>
@@ -27,7 +28,7 @@ public partial class TerminalView
         VerifyAccess();
         ObjectDisposedException.ThrowIf(_disposed, this);
         ClearLaunchInput(ref _nextLaunchInput);
-        if (!bytes.IsEmpty)
+        if (!IsReadOnly && !bytes.IsEmpty)
             _nextLaunchInput = bytes.ToArray();
     }
 
@@ -50,7 +51,7 @@ public partial class TerminalView
     // before keys or terminal replies can take it. The reader signals asynchronously before
     // its first read, so even a stream whose WriteAsync blocks inline cannot stall launch.
     private async Task WriteLaunchInputAsync(IPtyConnection spawned, long spawnedSessionId, byte[] bytes,
-        Task readerUp, CancellationToken launchToken)
+        Task readerUp, CancellationToken launchToken, object permit)
     {
         var writer = _semaphore;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(launchToken);
@@ -69,10 +70,7 @@ public partial class TerminalView
                         return;
                 }
 
-                var stream = spawned.WriterStream;
-                await stream.WriteAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false);
-                token.ThrowIfCancellationRequested();
-                await stream.FlushAsync(token).ConfigureAwait(false);
+                await WriteToStreamAsync(spawned, bytes, permit, token).ConfigureAwait(false);
             }
             finally { writer.Release(); }
         }

@@ -76,6 +76,7 @@ namespace Iciclecreek.Terminal
         /// process has already exited. Writes are serialised against the view's own keyboard input, so
         /// injected text cannot interleave with a keystroke mid-sequence.</para>
         /// <para>Safe to call from any thread: it touches no Avalonia properties.</para>
+        /// <para>Does nothing when <see cref="IsReadOnly"/> is true.</para>
         /// <para>Not subject to Keyboard Action Mode. An application that sends <c>CSI 2 h</c> locks the
         /// USER's keyboard; this is the host's own channel to the process, and a host that wants to
         /// honour the lock can check <c>Terminal.KeyboardLocked</c> before calling.</para>
@@ -91,7 +92,8 @@ namespace Iciclecreek.Terminal
         /// <remarks>
         /// Does nothing while the application has locked the keyboard (KAM): a paste is typing, and the
         /// emulator's own <c>Terminal.Paste</c> declines it for the same reason.
-        /// <para>Raises <see cref="PasteRequested"/> first, as every paste does.</para>
+        /// <para>While read-only, skips the clipboard and <see cref="PasteRequested"/>.
+        /// Otherwise raises the event before sending. Locking during a deferral drops the paste.</para>
         /// <para>Throws if the clipboard fails, which on Windows happens while another process has it
         /// open. Nothing is sent and any selection is left as it was. An empty clipboard does not throw.</para>
         /// </remarks>
@@ -105,11 +107,12 @@ namespace Iciclecreek.Terminal
             // new one. Every connection change is a new SessionId, the same object attached again
             // included, so that is what is checked after every await and before anything is sent; the
             // writes also go only to the original connection.
+            var permit = _writePermit;
             var connection = _ptyConnection;
-            if (connection == null)
+            if (permit == null || connection == null)
                 return;
             var session = SessionId;
-            bool SameSession() => SessionId == session;
+            bool SameSession() => SessionId == session && permit == _writePermit;
 
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
             if (clipboard == null)
@@ -174,7 +177,7 @@ namespace Iciclecreek.Terminal
                 // The deletion's write is an await too; the announcement goes to the current connection.
                 if (!SameSession())
                     return;
-                _terminal.Paste(paste);
+                WithReplyPermit(permit, () => _terminal.Paste(paste));
                 return;
             }
 
@@ -625,13 +628,14 @@ namespace Iciclecreek.Terminal
         /// the anchor to be where the shell's cursor actually is, because the deletion is expressed as
         /// keystrokes from there — so the cursor is moved to the end of the input first, which is where a
         /// select-all leaves the caret in any editor anyway.</para>
-        /// <para>False, and nothing selected, while the application has locked the keyboard (KAM): the
+        /// <para>False, and nothing selected, while read-only or under a keyboard lock (KAM): the
         /// move to the end of the input cannot be sent, and a selection anchored where the cursor was
         /// never moved would delete the wrong characters once the lock lifts.</para>
         /// </remarks>
         public async Task<bool> SelectInputAsync()
         {
-            if (IsKeyboardLocked || (uint)InputCursorRow >= (uint)_terminal.Rows)
+            var permit = _writePermit;
+            if (permit == null || IsKeyboardLocked || (uint)InputCursorRow >= (uint)_terminal.Rows)
                 return false;
 
             var context = InputContext();
@@ -664,7 +668,7 @@ namespace Iciclecreek.Terminal
             // response to leave the selection visible, but only edit from its exact end.
             var expected = context with { Cursor = end };
             var current = InputContext();
-            if (current != context && current != expected)
+            if (permit != _writePermit || (current != context && current != expected))
                 return false;
 
             _selectionContext = expected;
@@ -736,7 +740,7 @@ namespace Iciclecreek.Terminal
             // saw, not new input. That is KAM's ordinary use -- read a key, lock while acting on it --
             // and dropping the release leaves the application believing the key is still held.
             var key = HeldKey(original, e);
-            if (IsKeyboardLocked && !_keysHeld.Contains(key) && !_win32KeysDown.Contains(key))
+            if (IsReadOnly || (IsKeyboardLocked && !_keysHeld.Contains(key) && !_win32KeysDown.Contains(key)))
             {
                 _win32RecordSentForThisStroke = false;
                 return;
@@ -1207,7 +1211,8 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         private void OnTerminalClipboardReadRequested(object? sender, XT.Events.TerminalEvents.ClipboardReadEventArgs e)
         {
-            if (!IsClipboardTarget(e.Target))
+            var permit = _writePermit;
+            if (permit == null || !IsClipboardTarget(e.Target))
                 return;   // declined: OSC 52 stays silent, 5522 counts the mime unavailable
 
             // Kitty's "list what you have" query. It is a MIME position holding a full stop rather
@@ -1233,10 +1238,22 @@ namespace Iciclecreek.Terminal
                 return;
 
             e.Defer();
-            _ = Dispatcher.UIThread.InvokeAsync(() => RespondFromClipboardAsync(e));
+            _ = Dispatcher.UIThread.InvokeAsync(() => RespondFromClipboardAsync(e, permit));
         }
 
-        private async Task RespondFromClipboardAsync(XT.Events.TerminalEvents.ClipboardReadEventArgs e)
+        // A single UI operation can raise multiple synchronous DataReceived events.
+        // Keep them together even when InputSent re-enters and toggles the lock.
+        private object? _replyPermit;
+
+        private void WithReplyPermit(object permit, Action reply)
+        {
+            var previous = _replyPermit;
+            _replyPermit = permit;
+            try { reply(); }
+            finally { _replyPermit = previous; }
+        }
+
+        private async Task RespondFromClipboardAsync(XT.Events.TerminalEvents.ClipboardReadEventArgs e, object permit)
         {
             string? text;
             Exception? failure = null;
@@ -1266,7 +1283,7 @@ namespace Iciclecreek.Terminal
             // long as that took.
             lock (_terminalLock)
             {
-                e.Respond(text);
+                WithReplyPermit(permit, () => e.Respond(permit == _writePermit ? text : null));
             }
 
             // After the answer and outside the lock, so no handler can keep the program waiting or

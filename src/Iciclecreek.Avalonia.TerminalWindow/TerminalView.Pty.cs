@@ -53,6 +53,39 @@ namespace Iciclecreek.Terminal
             set => SetValue(ConfigurePtyOptionsProperty, value);
         }
 
+        /// <summary>
+        /// Blocks writes to the PTY, including programmatic input, startup bytes and replies.
+        /// Defaults to false. Set on the UI thread. Independent of Keyboard Action Mode.
+        /// </summary>
+        /// <remarks>
+        /// Locking discards pending input, even across an immediate unlock. Writes already
+        /// admitted to the stream can finish. Output, resizing and local interaction continue.
+        /// </remarks>
+        public static readonly StyledProperty<bool> IsReadOnlyProperty =
+            AvaloniaProperty.Register<TerminalView, bool>(nameof(IsReadOnly));
+
+        /// <inheritdoc cref="IsReadOnlyProperty"/>
+        public bool IsReadOnly
+        {
+            get => _writePermit == null;
+            set => SetValue(IsReadOnlyProperty, value);
+        }
+
+        // Each writable interval has a distinct identity. Workers can check it without
+        // reading Avalonia properties or holding a lock across potentially blocking I/O.
+        private volatile object? _writePermit = new();
+
+        private void OnReadOnlyChanged(bool locked)
+        {
+            _writePermit = locked ? null : new object();
+            ClearLaunchInput(ref _nextLaunchInput);
+            ClearPreprocessedKeys(sessionEnded: true);
+            _inputMethodClient?.ClearPreeditText();
+            _reportedPresses.Clear();
+            _resetMouseOnHover = true;
+            ResetPointerHistory();
+        }
+
         private bool _configuringPtyOptions;
         private bool _suppressAutomaticLaunch;
 
@@ -118,6 +151,10 @@ namespace Iciclecreek.Terminal
         private async Task SendToPtyAsync(string data, CancellationToken ct = default, IPtyConnection? to = null,
                                           long? session = null)
         {
+            var permit = _writePermit;
+            if (permit == null)
+                return;
+
             IPtyConnection? ptyConnection;
             SemaphoreSlim writer;
             lock (_exitGate)
@@ -130,7 +167,7 @@ namespace Iciclecreek.Terminal
             // A subscriber can replace the connection. Never redirect this write or wait
             // behind an obsolete writer after the subscriber has retired its session.
             InputSent?.Invoke(this, data);
-            if (ptyConnection == null || string.IsNullOrEmpty(data) || session != SessionId)
+            if (permit != _writePermit || ptyConnection == null || string.IsNullOrEmpty(data) || session != SessionId)
                 return;
 
             await writer.WaitAsync(ct).ConfigureAwait(false);
@@ -149,14 +186,13 @@ namespace Iciclecreek.Terminal
                 // command line into whatever replaced it.
                 lock (_exitGate)
                 {
-                    if (_disposed || _processCts?.IsCancellationRequested == true || _processExitHandled != 0 ||
+                    if (permit != _writePermit || _disposed || _processCts?.IsCancellationRequested == true || _processExitHandled != 0 ||
                         !ReferenceEquals(_ptyConnection, ptyConnection) || _sessionId != session)
                         return;
                 }
 
                 var bytes = Utf8NoBom.GetBytes(data);
-                await ptyConnection.WriterStream.WriteAsync(bytes, 0, bytes.Length, ct).ConfigureAwait(false);
-                await ptyConnection.WriterStream.FlushAsync(ct).ConfigureAwait(false);
+                await WriteToStreamAsync(ptyConnection, bytes, permit, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -166,6 +202,19 @@ namespace Iciclecreek.Terminal
             {
                 writer.Release();
             }
+        }
+
+        // Both the startup writer and the normal writer hold the session semaphore.
+        // Check after obtaining the stream, immediately before committing the write.
+        private async Task WriteToStreamAsync(IPtyConnection connection, byte[] bytes, object permit, CancellationToken ct)
+        {
+            var stream = connection.WriterStream;
+            if (permit != _writePermit)
+                return;
+
+            await stream.WriteAsync(bytes, 0, bytes.Length, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            await stream.FlushAsync(ct).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -367,6 +416,7 @@ namespace Iciclecreek.Terminal
             }
 
             _suppressAutomaticLaunch = false;
+            var launchPermit = _writePermit;
             var initialInput = Interlocked.Exchange(ref _nextLaunchInput, null);
             CleanupProcess();
             _externalConnection = false;   // this view owns what it spawns
@@ -508,9 +558,9 @@ namespace Iciclecreek.Terminal
                 lock (_exitGate)
                 {
                     spawnedSessionId = InstallConnection(spawned);
-                    if (initialInput != null)
+                    if (initialInput != null && launchPermit != null && launchPermit == _writePermit)
                     {
-                        _ = WriteLaunchInputAsync(spawned, spawnedSessionId, initialInput, readerUp.Task, launchToken);
+                        _ = WriteLaunchInputAsync(spawned, spawnedSessionId, initialInput, readerUp.Task, launchToken, launchPermit);
                         initialInput = null; // the writer owns and clears this snapshot
                     }
                 }
