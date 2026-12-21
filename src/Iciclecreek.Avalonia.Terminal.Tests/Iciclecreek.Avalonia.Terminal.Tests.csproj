@@ -4,16 +4,26 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <TestAvaloniaVersion>12.1.4</TestAvaloniaVersion>
+    <TestAvaloniaVersion Condition="'$(TerminalVariableFonts)' == 'true'">12.2.2</TestAvaloniaVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Skia" Version="$(TestAvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="$(TestAvaloniaVersion)" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="NUnit" Version="4.5.1" />
     <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
-    <PackageReference Include="Avalonia.Headless.NUnit" Version="12.1.4" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
+    <PackageReference Include="Avalonia.Headless.NUnit" Version="$(TestAvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(TestAvaloniaVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="FontVariationTests.cs" Condition="'$(TerminalVariableFonts)' != 'true'" />
+    <Compile Include="../../tools/AvaloniaFontVariations.cs" Condition="'$(TerminalVariableFonts)' == 'true'" />
+    <AvaloniaResource Include="Fonts/Roboto-VF-subset.ttf" />
+    <AvaloniaResource Include="Fonts/OFL.txt" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1907,6 +1907,8 @@ namespace Iciclecreek.Terminal
         {
             using (context.PushTransform(Matrix.CreateTranslation(position.X, position.Y)))
             {
+                if (_variableFonts?.DrawGlyphs(context, run.Glyphs!, run.Foreground ?? Brushes.Transparent, VariationStroke) == true)
+                    return;
                 context.DrawGlyphRun(run.Foreground ?? Brushes.Transparent, run.Glyphs!);
                 DrawOutlines(context, run.Foreground, run, null);
             }
@@ -1928,18 +1930,22 @@ namespace Iciclecreek.Terminal
         /// <para>With no adjustment this is exactly the DrawText it replaced.</para>
         /// </remarks>
         private void DrawCellText(DrawingContext context, FormattedText text, Point origin,
-                                  IBrush? ink = null, CachedTextRun? run = null)
+                                  IBrush? ink = null, CachedTextRun? run = null, bool varied = false)
         {
+            var variations = (run?.Varied ?? varied) ? _variableFonts : null;
             var stretch = _fontCellWidth > 0 && _charWidth > 0 ? _charWidth / _fontCellWidth : 1.0;
             if (stretch == 1.0 && TextOffsetY == 0 && (ink is null || _fontOptions?.Thicken != true))
             {
-                context.DrawText(text, origin);
+                if (variations?.DrawText(context, text, origin, ink is null ? 0 : VariationStroke) != true)
+                    context.DrawText(text, origin);
                 return;
             }
 
             var place = Matrix.CreateScale(stretch, 1.0) * Matrix.CreateTranslation(origin.X, origin.Y + TextOffsetY);
             using (context.PushTransform(place))
             {
+                if (variations?.DrawText(context, text, default, ink is null ? 0 : VariationStroke) == true)
+                    return;
                 context.DrawText(text, default);
                 DrawOutlines(context, ink, run, text);
             }
@@ -1986,6 +1992,9 @@ namespace Iciclecreek.Terminal
             var glyphTypeface = GlyphTypefaceFor(face);
             if (glyphTypeface is null)
                 return null;
+
+            if (IsVaried(face))
+                return ShapeVariableCells(text, glyphTypeface);
 
             var map = glyphTypeface.CharacterToGlyphMap;
             var glyphs = new GlyphInfo[text.Length];
@@ -2341,10 +2350,14 @@ namespace Iciclecreek.Terminal
                                 ? context.PushTransform(ScaleIcon(iconScale, new Point(alignX, alignY), formatted.Width))
                                 : default;
                             var origin = new Point(alignX, alignY + TextOffsetY);
-                            context.DrawText(formatted, origin);
-                            if (_fontOptions?.Thicken == true)
-                                using (context.PushTransform(Matrix.CreateTranslation(origin.X, origin.Y)))
-                                    DrawOutlines(context, foreground, null, formatted);
+                            if (!IsVaried(typeface) ||
+                                _variableFonts?.DrawText(context, formatted, origin, VariationStroke) != true)
+                            {
+                                context.DrawText(formatted, origin);
+                                if (_fontOptions?.Thicken == true)
+                                    using (context.PushTransform(Matrix.CreateTranslation(origin.X, origin.Y)))
+                                        DrawOutlines(context, foreground, null, formatted);
+                            }
                         }
                     }
 
@@ -2537,12 +2550,12 @@ namespace Iciclecreek.Terminal
                         if (icon is not null)
                         {
                             using (context.PushTransform(ScaleIcon(icon.Scale, position, cellCount * _charWidth)))
-                                DrawCellText(context, formattedText, position, foreground);
+                                DrawCellText(context, formattedText, position, foreground, varied: IsVaried(typeface));
                             if (icon.Decorations is not null)
                                 DrawCellText(context, icon.Decorations, position);
                         }
                         else
-                            DrawCellText(context, formattedText, position, foreground);
+                            DrawCellText(context, formattedText, position, foreground, varied: IsVaried(typeface));
 
                         // Curly is the one underline drawn by hand, and this loop paints cells too:
                         // leaving it out here un-underlined every DECDWL/DECDHL line. Untransformed
@@ -2803,16 +2816,22 @@ namespace Iciclecreek.Terminal
                                 ? context.PushTransform(ScaleIcon(factor, position, cursorCells * _charWidth))
                                 : default;
                             if (cellScale != 1 || run?.Text is not null)
-                                DrawCellText(context, formattedText, position);
+                                DrawCellText(context, formattedText, position, varied: IsVaried(typeface));
                             else if (run?.Glyphs is { } glyphs && (_fontOptions != null || run.Icon != null)
                                 && run.CellCount == cursorCells && run.StartX == cursorX)
                             {
                                 using var place = context.PushTransform(Matrix.CreateTranslation(
                                     position.X + _glyphOffset.X, rowTop + TextOffsetY));
-                                context.DrawGlyphRun(invertedBrush, glyphs);
+                                if (_variableFonts?.DrawGlyphs(context, glyphs, invertedBrush, stroke: 0) != true)
+                                    context.DrawGlyphRun(invertedBrush, glyphs);
                             }
                             else
-                                context.DrawText(formattedText, new Point(posX + _glyphOffset.X, rowTop + TextOffsetY));
+                            {
+                                var origin = new Point(posX + _glyphOffset.X, rowTop + TextOffsetY);
+                                if (!IsVaried(typeface) ||
+                                    _variableFonts?.DrawText(context, formattedText, origin, stroke: 0) != true)
+                                    context.DrawText(formattedText, origin);
+                            }
                         }
                     }
                     else if (HollowBlockCursor || !_drawingMetrics.CursorThickness.IsNone || !_drawingMetrics.CursorHeight.IsNone)

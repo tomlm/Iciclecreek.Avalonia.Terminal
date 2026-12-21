@@ -13,7 +13,9 @@
     <TrimMode>full</TrimMode>
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
     <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
+    <SmokeAvaloniaVersion Condition="'$(TerminalVariableFonts)' == 'true'">12.2.2</SmokeAvaloniaVersion>
     <SmokeAvaloniaVersion Condition="'$(SmokeAvaloniaVersion)' == ''">12.1.4</SmokeAvaloniaVersion>
+    <DefineConstants Condition="'$(TerminalVariableFonts)' == 'true'">$(DefineConstants);TERMINAL_VARIABLE_FONTS</DefineConstants>
   </PropertyGroup>
 
   <!-- Homebrew's .NET links its own OpenSSL and Brotli, and clang does not search here by itself. -->
@@ -27,6 +29,12 @@
     <PackageReference Include="Avalonia.Headless" Version="$(SmokeAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Skia" Version="$(SmokeAvaloniaVersion)" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(SmokeAvaloniaVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../../tools/AvaloniaFontVariations.cs" Condition="'$(TerminalVariableFonts)' == 'true'" />
+    <AvaloniaResource Include="../Iciclecreek.Avalonia.Terminal.Tests/Fonts/OFL.txt" Link="Fonts/OFL.txt" />
+    <AvaloniaResource Include="../Iciclecreek.Avalonia.Terminal.Tests/Fonts/Roboto-VF-subset.ttf" Link="Fonts/Roboto-VF-subset.ttf" />
   </ItemGroup>
 
   <ItemGroup>
