@@ -404,16 +404,20 @@ namespace Iciclecreek.Terminal
             var multiplier = WheelMultiplier(e);
             if (vertical != 0)
                 e.Handled = true;
-            if (_disposed || session != SessionId || multiplier == 0)
+            if (_disposed || session != SessionId)
                 return;
 
             // Horizontal movement is used only where something consumes it: a report to an
             // application tracking the mouse, or alternate-scroll arrows. There is no horizontal
             // viewport to scroll locally, so anything else is left unhandled, as it always was,
-            // for a scroller the host may have wrapped around the terminal.
+            // for a scroller the host may have wrapped around the terminal. Decided before the
+            // zero-multiplier exit, so a zero consumes a horizontal wheel this view would have
+            // used, exactly as it consumes the vertical one.
             var useHorizontal = horizontal != 0 && (ReportsWheel(e.KeyModifiers) || AlternateScrolls);
             if (useHorizontal)
                 e.Handled = true;
+            if (multiplier == 0)
+                return;
 
             var point = e.GetPosition(this);
             var text = WheelAxis(vertical * multiplier, vertical: true, e.KeyModifiers, point)

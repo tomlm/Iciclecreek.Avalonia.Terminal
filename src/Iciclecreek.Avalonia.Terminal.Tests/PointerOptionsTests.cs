@@ -829,6 +829,18 @@ public class PointerOptionsTests
     }
 
     [AvaloniaTest]
+    [TestCase("tracking")]
+    [TestCase("alternate")]
+    public void A_zero_multiplier_consumes_a_horizontal_wheel_this_view_would_use(string mode)
+    {
+        using var mouse = new Mouse();
+        mouse.Write(mode == "tracking" ? Track : AltScreen);
+        mouse.View.PointerOptions = new() { MouseScrollMultiplier = 0 };
+        Assert.That(mouse.WheelXY(1, 0).Handled, Is.True);
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
+    [AvaloniaTest]
     public void An_unused_horizontal_wheel_is_left_unhandled_for_an_enclosing_scroller()
     {
         using var mouse = new Mouse();
