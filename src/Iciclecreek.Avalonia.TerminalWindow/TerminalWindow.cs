@@ -358,6 +358,17 @@ namespace Iciclecreek.Terminal
             set => SetValue(ClearSelectionOnTypingProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.IsReadOnlyProperty"/>
+        public static readonly StyledProperty<bool> IsReadOnlyProperty =
+            TerminalView.IsReadOnlyProperty.AddOwner<TerminalWindow>();
+
+        /// <inheritdoc cref="IsReadOnlyProperty"/>
+        public bool IsReadOnly
+        {
+            get => GetValue(IsReadOnlyProperty);
+            set => SetValue(IsReadOnlyProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.KeyPreprocessorProperty"/>
         public static readonly StyledProperty<Func<TerminalKey, TerminalKey?>?> KeyPreprocessorProperty =
             AvaloniaProperty.Register<TerminalWindow, Func<TerminalKey, TerminalKey?>?>(nameof(KeyPreprocessor));
@@ -1059,6 +1070,7 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.DrawBlockGlyphsProperty, this.GetObservable(DrawBlockGlyphsProperty));
             _terminalControl.Bind(TerminalControl.ShortcutModeProperty, this.GetObservable(ShortcutModeProperty));
             _terminalControl.Bind(TerminalControl.ClearSelectionOnTypingProperty, this.GetObservable(ClearSelectionOnTypingProperty));
+            _terminalControl.Bind(TerminalControl.IsReadOnlyProperty, this.GetObservable(IsReadOnlyProperty));
             _terminalControl.Bind(TerminalControl.KeyPreprocessorProperty, this.GetObservable(KeyPreprocessorProperty));
             _terminalControl.Bind(TerminalControl.PointerOptionsProperty, this.GetObservable(PointerOptionsProperty));
             _terminalControl.Bind(TerminalControl.LinkClickModifiersProperty, this.GetObservable(LinkClickModifiersProperty));

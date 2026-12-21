@@ -29,7 +29,7 @@ public partial class TerminalView
 
     private bool ShouldReportMouse(KeyModifiers keys, bool hover = false)
     {
-        if (_terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.None || !PointerOptions.MouseReporting || !IsLive)
+        if (IsReadOnly || _terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.None || !PointerOptions.MouseReporting || !IsLive)
             return false;
 
         // Historically Shift overrides presses and wheel events, but free motion still carries Shift.
@@ -86,8 +86,13 @@ public partial class TerminalView
         var presses = _reportedPresses.Where(pair => pointerId == null || pair.Key.PointerId == pointerId).ToArray();
         foreach (var pair in presses)
             _reportedPresses.Remove(pair.Key);
+        var permit = _writePermit;
         foreach (var pair in presses)
+        {
+            if (permit != _writePermit)
+                break;
             FinishReportedPress(pair.Value);
+        }
     }
 
     private static XT.Input.MouseButton PressedButton(PointerUpdateKind kind) => kind switch

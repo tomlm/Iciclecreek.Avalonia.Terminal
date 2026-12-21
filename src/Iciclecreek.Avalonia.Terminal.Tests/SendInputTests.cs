@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia.Headless.NUnit;
+using Avalonia.Input.Platform;
+using Avalonia.Threading;
 using NUnit.Framework;
 
 namespace Iciclecreek.Terminal.Tests;
@@ -87,6 +89,55 @@ public class SendInputTests
             i += needle.Length;
         }
         return count;
+    }
+
+    [AvaloniaTest]
+    public async Task Read_only_accepts_output_and_drops_replies_and_reentrant_input()
+    {
+        var reader = new PushStream();
+        var pty = new RecordingConnection(reader);
+        using var control = new TerminalControl { Process = "", IsReadOnly = true, OutputReceivedOnReadTask = true };
+        var window = TerminalHost.Show(control);
+        try
+        {
+            var output = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            control.OutputReceived += (_, _) => output.TrySetResult();
+            control.AttachConnection(pty);
+            var view = control.View();
+            control.Terminal.Options.ClipboardReadEnabled = true;
+            await window.Clipboard!.SetTextAsync("text");
+            await Task.Run(async () =>
+            {
+                Assert.That(control.IsReadOnly && view.IsReadOnly, Is.True);
+                await control.SendInputAsync("blocked");
+            });
+            reader.Push("visible\x1b[6n\x1b]52;c;?\a");
+            await output.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(ScreenText(control), Does.Contain("visible"));
+            Assert.That(view.FindInBuffer("visible"), Is.EqualTo(1));
+            Assert.That(pty.Written, Is.Empty);
+
+            control.IsReadOnly = false;
+            control.Terminal.Write("\x1b]52;c;?\a");
+            control.IsReadOnly = true;
+            control.IsReadOnly = false;
+            Dispatcher.UIThread.RunJobs();
+            Assert.That(pty.Written, Is.Empty, "a deferred clipboard reply must expire");
+
+            control.InputSent += (_, text) =>
+            {
+                if (text != "outer") return;
+                control.IsReadOnly = true;
+                _ = control.SendInputAsync("inner");
+                control.IsReadOnly = false;
+            };
+            await control.SendInputAsync("outer");
+            Assert.That(pty.Written, Is.Empty);
+            control.Terminal.Write("\x1b[6n\x1b]52;c;?\a");
+            Dispatcher.UIThread.RunJobs();
+            Assert.That(pty.Written, Does.StartWith("\x1b[1;8R").And.Contain("]52;c;dGV4dA=="));
+        }
+        finally { window.Close(); reader.Done(); }
     }
 
     // ---- the no-op contracts, which need no process ------------------------------------------------

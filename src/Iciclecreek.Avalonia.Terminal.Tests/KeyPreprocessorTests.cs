@@ -99,6 +99,29 @@ public class KeyPreprocessorTests
     }
 
     [AvaloniaTest]
+    [TestCase(Protocol.Legacy)]
+    [TestCase(Protocol.Kitty)]
+    [TestCase(Protocol.Win32)]
+    public void An_unlock_shortcut_cannot_type_its_own_stroke(Protocol protocol)
+    {
+        using var s = new Session(protocol);
+        s.View.IsReadOnly = true;
+        s.View.KeyPreprocessor = key =>
+        {
+            s.View.IsReadOnly = false;
+            return Remap(key);
+        };
+        s.A();
+        Assert.That(s.View.IsReadOnly, Is.False);
+        s.Text("a");
+        s.A();
+        s.A(up: true);
+        Assert.That(s.Sent, Is.Empty);
+        s.A();
+        Assert.That(s.Sent, Is.Not.Empty);
+    }
+
+    [AvaloniaTest]
     public void A_release_while_detached_allows_the_next_press()
     {
         using var s = new Session(Protocol.Legacy);

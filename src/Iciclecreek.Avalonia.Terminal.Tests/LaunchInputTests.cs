@@ -322,6 +322,99 @@ public class LaunchInputTests
         finally { external.Writer.Release.TrySetResult(); window.Close(); }
     }
 
+    [AvaloniaTest]
+    public async Task Read_only_retires_waiters_even_when_unlocked_before_the_stream_resumes()
+    {
+        using var child = new Child { Writer = { Block = true } };
+        using var view = new TerminalView { Process = "" };
+        var window = TerminalHost.Show(view);
+        try
+        {
+            view.AttachConnection(child);
+            var inFlight = view.SendInputAsync("a");
+            await child.Writer.Started.Task.WaitAsync(Timeout);
+            var queued = view.SendInputAsync("stale");
+            view.Terminal.Write("\x1b[6n");
+            Assert.That(queued.IsCompleted, Is.False);
+            view.IsReadOnly = true;
+            await view.SendInputAsync("locked").WaitAsync(Timeout);
+            view.IsReadOnly = false;
+            var fresh = view.SendInputAsync("b");
+            child.Writer.Release.TrySetResult();
+            await Task.WhenAll(inFlight, queued, fresh).WaitAsync(Timeout);
+            Assert.That(child.Writer.ToArray(), Is.EqualTo("ab"u8.ToArray()));
+        }
+        finally { child.Writer.Release.TrySetResult(); window.Close(); }
+    }
+
+    [AvaloniaTest]
+    [TestCase("before-template")]
+    [TestCase("locked")]
+    [TestCase("during-spawn")]
+    public async Task Read_only_discards_startup_input_across_unlock(string timing)
+    {
+        using var child = new Child();
+        using var control = new TerminalControl { Process = "" };
+        if (timing == "before-template")
+            control.SetNextLaunchInput([255]);
+        control.IsReadOnly = true;
+        if (timing == "locked")
+            control.SetNextLaunchInput([254]);
+        var window = TerminalHost.Show(control);
+        try
+        {
+            Assert.That(control.View().IsReadOnly, Is.True);
+            control.IsReadOnly = false;
+            var pending = new TaskCompletionSource<IPtyConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+            control.View().SpawnOverride = (_, _) => pending.Task;
+            if (timing == "during-spawn")
+                control.SetNextLaunchInput([253]);
+            var launching = control.LaunchProcess(null, "fake");
+            if (timing == "during-spawn")
+            {
+                control.IsReadOnly = true;
+                control.IsReadOnly = false;
+            }
+            pending.SetResult(child);
+            await launching.WaitAsync(Timeout);
+            await control.SendInputAsync("x").WaitAsync(Timeout);
+            Assert.That(child.Writer.ToArray(), Is.EqualTo("x"u8.ToArray()));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public async Task Read_only_applies_to_a_replacement_template_without_bindings()
+    {
+        using var child = new Child();
+        using var control = new TerminalControl { Process = "" };
+        var window = TerminalHost.Show(control);
+        try
+        {
+            control.IsReadOnly = true;
+            var replacement = new TerminalView { Process = "" };
+            control.Template = Template(replacement);
+            control.ApplyTemplate();
+            window.UpdateLayout();
+            control.AttachConnection(child);
+            await control.SendInputAsync("locked");
+            await replacement.SendInputAsync("locked");
+            Assert.That(replacement.IsReadOnly, Is.True);
+            replacement.Terminal.Write("\x1b[?2048h");
+            var before = replacement.Terminal.Cols;
+            window.Width = 640;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.That(replacement.Terminal.Cols, Is.Not.EqualTo(before));
+            Assert.That(child.LastResize, Is.EqualTo((replacement.Terminal.Cols, replacement.Terminal.Rows)));
+            Assert.That(child.Writer.Length, Is.Zero);
+            control.IsReadOnly = false;
+            await control.SendInputAsync("x");
+            Assert.That(child.Writer.ToArray(), Is.EqualTo("x"u8.ToArray()));
+        }
+        finally { window.Close(); }
+    }
+
     private static FuncControlTemplate Template(TerminalView view) => new((_, scope) =>
     {
         view.Name = "PART_TerminalView";
@@ -345,7 +438,8 @@ public class LaunchInputTests
         public int Pid => -1;
         public int ExitCode => 0;
         public bool WaitForExit(int milliseconds) => true;
-        public void Resize(int columns, int rows) { }
+        public (int, int) LastResize { get; private set; }
+        public void Resize(int columns, int rows) => LastResize = (columns, rows);
         public void Kill() { Killed = true; Reader.Done(); }
         public void Dispose() => Reader.Done();
         public event EventHandler<PtyExitedEventArgs>? ProcessExited { add { } remove { } }

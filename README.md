@@ -117,6 +117,7 @@ public partial class MainWindow : Window
 | `MaxScrollback` | `int` | Read-only | Largest valid `ViewportY` — total buffer lines minus visible lines |
 | `ViewportLines` | `int` | Read-only | Number of lines visible |
 | `Zoom` | `double` | `1.0` | Multiplier on `FontSize`, 0.5–3.0. View state driven by the zoom shortcuts; `FontSize` itself is left alone so a host binding to it keeps working |
+| `IsReadOnly` | `bool` | `false` | Blocks all PTY input from this pane, including startup bytes, programmatic writes and terminal replies. Output, resizing and local interaction continue. See [Read-only mode](TerminalInput.md#read-only-mode) |
 | `ShortcutMode` | `ShortcutMode` | `Terminal` | Which convention the contested keys follow: `Terminal` (Ctrl+A/V/X belong to the program), `Desktop` (they select all, paste and cut) or `None` (no keyboard shortcuts at all). See [Keyboard shortcuts](#keyboard-shortcuts) |
 | `ClearSelectionOnTyping` | `bool` | `true` | Whether typing drops a mouse selection. Set `false` to keep it while typing; a Shift+arrow selection over the input is still replaced by what is typed |
 | `LinkClickModifiers` | `KeyModifiers` | `Control` | The modifier keys a left click on a link must hold to raise `UrlClicked`. Every one named must be down. A macOS host will usually want `Meta` (Cmd) |
