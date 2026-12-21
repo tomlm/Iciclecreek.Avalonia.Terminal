@@ -8,6 +8,9 @@ namespace Iciclecreek.Terminal;
 /// The local and application wheel paths keep separate fractions. Reversing direction drops
 /// that path's remainder. Changing options clears both remainders and the custom click count.
 /// Application reports retain the limit of twelve per event. Press-only tracking scrolls locally.
+/// On the alternate screen with no mouse tracking, the wheel sends cursor up and down keys
+/// (alternate scroll, DECSET 1007) unless the application turned that off; set
+/// <see cref="XTerm.Terminal.AlternateScrollDefault"/> on the view's terminal to change the default.
 /// </remarks>
 /// <example>
 /// <code>
@@ -40,7 +43,8 @@ public sealed record TerminalPointerOptions
 
     /// <summary>
     /// Scale vertical wheel deltas before accumulating fractional steps. One notch normally
-    /// scrolls three local lines or sends one application report. Zero consumes the wheel silently.
+    /// scrolls three local lines, sends one application report, or sends three cursor keys on the
+    /// alternate screen. Zero consumes the wheel silently.
     /// </summary>
     public double MouseScrollMultiplier
     {

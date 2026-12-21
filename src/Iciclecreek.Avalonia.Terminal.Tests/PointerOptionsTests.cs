@@ -622,6 +622,94 @@ public class PointerOptionsTests
         Assert.That(mouse.Sent, Is.EqualTo("\x1b[<0;1;1M\x1b[<0;1;1m"));
     }
 
+    // ------------------------------------------------------- Alternate scroll (DECSET 1007)
+
+    private const string AltScreen = "\x1b[?1049h";
+
+    [AvaloniaTest]
+    public void The_wheel_sends_three_cursor_keys_per_notch_on_the_alternate_screen()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen);
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A\x1b[A\x1b[A"));
+        mouse.Wheel(-1);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A\x1b[A\x1b[A\x1b[B\x1b[B\x1b[B"));
+    }
+
+    [AvaloniaTest]
+    public void Alternate_scroll_follows_application_cursor_keys()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen + "\x1b[?1h");
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1bOA\x1bOA\x1bOA"));
+    }
+
+    [AvaloniaTest]
+    public void Wheel_fractions_accumulate_into_whole_cursor_keys()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen);
+        mouse.Wheel(.25);
+        Assert.That(mouse.Sent, Is.Empty);
+        mouse.Wheel(.25);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A"));
+    }
+
+    [AvaloniaTest]
+    public void Mode_1007_reset_by_the_application_or_off_by_host_default_sends_nothing()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen + "\x1b[?1007l");
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.Empty);
+
+        mouse.Write("\u001bc" + AltScreen);     // RIS hands the choice back to the host default
+        mouse.View.Terminal.AlternateScrollDefault = false;
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.Empty);
+
+        mouse.View.Terminal.AlternateScrollDefault = true;
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A\x1b[A\x1b[A"));
+    }
+
+    [AvaloniaTest]
+    public void The_main_screen_still_scrolls_locally()
+    {
+        using var mouse = new Mouse();
+        var before = mouse.FillScrollback();
+        mouse.Wheel(1);
+        Assert.That(mouse.View.ViewportY, Is.EqualTo(before - 3));
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
+    [AvaloniaTest]
+    [TestCase("tracking")]  // the application gets the wheel as a report
+    [TestCase("x10")]       // presses only: no wheel report, and no arrows either
+    public void Mouse_tracking_on_the_alternate_screen_never_turns_the_wheel_into_arrows(string mode)
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen + (mode == "x10" ? "\x1b[?9h" : Track));
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.EqualTo(mode == "x10" ? "" : "\x1b[<64;1;1M"));
+    }
+
+    [AvaloniaTest]
+    public void Under_Win32_input_mode_each_arrow_is_a_key_down_and_key_up_record()
+    {
+        using var mouse = new Mouse();
+        mouse.Write("\x1b[?9001h" + AltScreen);
+        mouse.Wheel(1);
+
+        // VK_UP is 0x26; each press is a down record (Kd=1) and an up record (Kd=0).
+        var records = mouse.Sent.Split('_', StringSplitOptions.RemoveEmptyEntries);
+        Assert.That(records, Has.Length.EqualTo(6), mouse.Sent);
+        Assert.That(records, Has.All.StartsWith("\x1b[38;0;0;"), mouse.Sent);
+        Assert.That(records.Select(r => r.Split(';')[3]), Is.EqualTo(new[] { "1", "0", "1", "0", "1", "0" }));
+    }
+
     private sealed class Mouse : IDisposable
     {
         private readonly Window _window;

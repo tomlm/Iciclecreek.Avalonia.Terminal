@@ -442,6 +442,34 @@ namespace Iciclecreek.Terminal
                 }
             }
 
+            // Alternate scroll (DECSET 1007). The alternate screen has no scrollback, so scrolling
+            // locally does nothing there; a pager or full-screen program that never asked for the
+            // mouse scrolls by cursor keys instead, three per notch like local lines. Not under any
+            // mouse tracking, press-only X10 and host-disabled reporting included: an application
+            // tracking the mouse reads arrows as cursor movement, not as scrolling.
+            if (_terminal.IsAlternateBufferActive
+                && _terminal.AlternateScroll
+                && _terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.None
+                && IsLive)
+            {
+                var lines = TakeWheelSteps(ref _wheelResidual, delta * 3);
+                if (lines == 0)
+                    return;
+
+                // Through the synthetic-key encoder, so the arrows arrive as INPUT_RECORDs under
+                // Win32 input mode and as CSI-u under a negotiated Kitty protocol, like a real key.
+                var arrow = lines > 0
+                    ? EncodeSyntheticKey(Key.Up, XT.Input.Key.UpArrow, "ArrowUp")
+                    : EncodeSyntheticKey(Key.Down, XT.Input.Key.DownArrow, "ArrowDown");
+                if (arrow.Length > 0)
+                {
+                    // Capped at three times the application path's twelve reports per event.
+                    var repeated = string.Concat(Enumerable.Repeat(arrow, Math.Min(Math.Abs(lines), 36)));
+                    await SendToPtyAsync(repeated, session: session).ConfigureAwait(false);
+                }
+                return;
+            }
+
             // A positive wheel delta moves the viewport toward older lines.
             ScrollLines(-TakeWheelSteps(ref _wheelResidual, delta * 3));
         }
