@@ -141,9 +141,39 @@ public partial class MainWindow : Window
 | `ZoomIn()` / `ZoomOut()` / `ResetZoom()` | Step `Zoom` by a tenth, or put it back to 1.0 |
 | `ScrollPageUp()` / `ScrollPageDown()` | Move the viewport a screenful through the scrollback |
 | `ScrollToTop()` / `ScrollToBottom()` | Jump to the oldest line, or back to the live output |
+| `ResetEmulator()` | Reset screen and modes without restarting the process, then follow the tail if enabled |
+| `CaptureSnapshot(scope)` | Capture terminal text, selection and colours while the process continues running |
 | `AttachConnection(IPtyConnection)` | Drives the terminal from a PTY the caller owns. Throws if the template has not been applied |
 | `DetachConnection()` | Stops following the current connection and hands it back, without stopping the process |
 | `WaitForExit(int ms)` | Waits for the terminal process to exit or for the specified timeout to elapse |
+
+**Reading output while a process is running**
+
+Call `ResetEmulator()` and `CaptureSnapshot()` on the UI thread. Both are available on
+`TerminalView`, `TerminalControl` and `TerminalWindow`. Before initialisation or after
+disposal, reset does nothing and capture returns null.
+
+`CaptureSnapshot()` defaults to the visible viewport. Pass `TerminalSnapshotScope.Buffer`
+for the whole active buffer, `Selection` for selected rows (null if none), or `Metadata`
+for just the selection, colours, column count and keyboard lock state. For a selection,
+use `SelectionRange.TryGetRowSpan` with the absolute row and `snapshot.Cols` to slice each line.
+
+```csharp
+var snapshot = control.CaptureSnapshot(TerminalSnapshotScope.Buffer);
+if (snapshot is null) return false;
+for (int i = 0; i < snapshot.RowCount; i++)
+{
+    var line = snapshot.GetLine(snapshot.FirstRow + i);
+    if (line is null) return false; // Discard the incomplete export.
+    await writer.WriteLineAsync(line.TranslateToString(true));
+}
+return true;
+```
+
+Capture copies live cells and keeps one reference and a version per history row.
+Each history read checks that version and copies the row while synchronized with the
+PTY reader. A rewritten or recycled row returns null. Treat returned lines as read-only.
+Formatting, dispatcher yields and file writes happen after the monitor is released.
 
 **Events:**
 

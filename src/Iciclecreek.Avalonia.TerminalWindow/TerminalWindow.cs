@@ -453,6 +453,13 @@ namespace Iciclecreek.Terminal
         /// <inheritdoc cref="TerminalView.ClearScreen"/>
         public void ClearScreen() => _terminalControl?.ClearScreen();
 
+        /// <inheritdoc cref="TerminalView.ResetEmulator"/>
+        public void ResetEmulator() => _terminalControl?.ResetEmulator();
+
+        /// <inheritdoc cref="TerminalView.CaptureSnapshot"/>
+        public TerminalSnapshot? CaptureSnapshot(TerminalSnapshotScope scope = TerminalSnapshotScope.Viewport)
+            => _terminalControl?.CaptureSnapshot(scope);
+
         // ---- shell integration, forwarded so a host never has to reach for the inner view ------
 
         /// <inheritdoc cref="TerminalView.GutterWidthProperty"/>

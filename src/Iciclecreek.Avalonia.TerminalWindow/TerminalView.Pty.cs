@@ -1672,9 +1672,7 @@ namespace Iciclecreek.Terminal
                     lock (_terminalLock)
                     {
                         InstallConnection(null);
-                        _semanticPrompt = _inputStartPending = false;
-                        _inputStartRow = _lastOutputRow = -1;
-                        _inputStartCol = 0;
+                        ClearPromptState();
                     }
                 }
             }

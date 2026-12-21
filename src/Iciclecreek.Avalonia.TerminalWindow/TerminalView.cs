@@ -394,6 +394,16 @@ namespace Iciclecreek.Terminal
 
         internal (int Row, int Col) InputStart => (_inputStartRow, _inputStartCol);
 
+        // Called under _terminalLock. A pending SelectInputAsync can see the same
+        // cursor coordinates again after a reset, even in the same session.
+        private void ClearPromptState()
+        {
+            _semanticPrompt = _inputStartPending = false;
+            _inputStartRow = _lastOutputRow = -1;
+            _inputStartCol = 0;
+            _promptGeneration++;
+        }
+
         // Set where a selection is retired by a keystroke that will type, and consumed by whichever path
         // then sends that character — within the same handler invocation, so it never spans two keystrokes.
         private string _pendingReplaceKeys = string.Empty;
@@ -4191,6 +4201,22 @@ namespace Iciclecreek.Terminal
             }
         }
 
+        // Cursor and drag anchors are in the old screen's coordinates too.
+        private void ClearScreenSelection()
+        {
+            if (_terminal.Selection.HasSelection)
+                _terminal.Selection.ClearSelection();
+
+            _kbSelAnchor = null;
+            _kbSelWholeInput = false;
+            ClearLocalGestures();
+            _lastReportedMotion = null;
+        }
+
+        // SelectionChanged can call host code, so leave selection cleanup on the UI
+        // thread. Count switches because one chunk can switch away and back.
+        private int _pendingBufferChanges;
+
         private void OnTerminalBufferChanged(object? sender, XT.Events.TerminalEvents.BufferChangedEventArgs e)
         {
             if (_bufferWriteInProgress && e.Buffer == XT.Common.BufferType.Normal)
@@ -4200,34 +4226,17 @@ namespace Iciclecreek.Terminal
             // handled before that post runs would otherwise still add to the previous screen's
             // alternate-scroll fractions.
             Interlocked.Increment(ref _screenSwitches);
+            Interlocked.Increment(ref _pendingBufferChanges);
 
             Dispatcher.UIThread.Post(() =>
             {
+                Interlocked.Decrement(ref _pendingBufferChanges);
                 var oldValue = _isAlternateBuffer;
                 _isAlternateBuffer = e.Buffer == XT.Common.BufferType.Alternate;
 
                 if (oldValue != _isAlternateBuffer)
                 {
-                    // A selection belongs to the screen it was made on. The two buffers are different
-                    // content at the same coordinates, so a selection left standing across the switch
-                    // still highlights rows 3 to 7 -- of whatever is there NOW. Copying it returned
-                    // the text of a full-screen application the user had never selected, from a
-                    // rectangle that looked like it was over their shell output.
-                    //
-                    // Cleared on the switch either way, since it is wrong in both directions.
-                    if (_terminal.Selection.HasSelection)
-                        _terminal.Selection.ClearSelection();
-
-                    // With the keyboard-selection anchor, which is in the same coordinates and would
-                    // otherwise go on extending a selection that no longer exists.
-                    _kbSelAnchor = null;
-                    _kbSelWholeInput = false;
-
-                    // And any drag in flight. The pointer is still down, but what it was dragging
-                    // over is gone.
-                    ClearLocalGestures();
-                    _lastReportedMotion = null;
-
+                    ClearScreenSelection();
                     RaisePropertyChanged(IsAlternateBufferProperty, oldValue, _isAlternateBuffer);
                 }
 
