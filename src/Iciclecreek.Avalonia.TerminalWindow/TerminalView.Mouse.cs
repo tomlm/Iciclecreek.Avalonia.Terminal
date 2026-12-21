@@ -502,6 +502,17 @@ namespace Iciclecreek.Terminal
                 if (IsKeyboardLocked)
                     return string.Empty;
 
+                // Alternate-scroll fractions belong to the screen they were spun on, like a selection:
+                // a remainder left by one full-screen program must not become an arrow key in the
+                // next. Compared against the switch count taken as each switch is parsed, so this
+                // holds even before the UI thread has caught up with the switch.
+                var screen = Volatile.Read(ref _screenSwitches);
+                if (screen != _wheelKeysScreen)
+                {
+                    _wheelResidualKeys = _wheelResidualX = 0;
+                    _wheelKeysScreen = screen;
+                }
+
                 var keysPerNotch = AlternateScrollKeysPerNotch;
                 // Its own totals, not the local scrollback's: those count lines (three a notch) and
                 // these count keys (one a notch on Windows), so a remainder carried from one into the

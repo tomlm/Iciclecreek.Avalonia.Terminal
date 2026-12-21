@@ -770,6 +770,24 @@ public class PointerOptionsTests
         Assert.That(mouse.Sent, Is.Empty);
     }
 
+    [AvaloniaTest]
+    public void A_screen_switch_drops_alternate_scroll_fractions_before_the_UI_thread_catches_up()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(AltScreen);
+        mouse.Wheel(.3);                                     // .9 of a key up
+        mouse.WheelXY(.3, 0);                                // and .9 of a key left
+        Assert.That(mouse.Sent, Is.Empty);
+
+        // One program leaves the alternate screen and the next enters it, written straight to the
+        // terminal so the dispatcher has NOT run the view's posted screen-switch work yet: a wheel
+        // event in that window is exactly the one that used to inherit the old remainder.
+        mouse.View.Terminal.Write("\x1b[?1049l\x1b[?1049h");
+        mouse.Wheel(.1);                                     // .3 here; 1.2 with the old remainder
+        mouse.WheelXY(.1, 0);
+        Assert.That(mouse.Sent, Is.Empty);
+    }
+
     // ------------------------------------------------------- Horizontal wheel
 
     [AvaloniaTest]

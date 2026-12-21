@@ -335,6 +335,11 @@ namespace Iciclecreek.Terminal
         private double _wheelResidualX;     // horizontal alternate-scroll arrows
         private double _wheelResidualAppX;  // horizontal mouse reports
 
+        // Screen switches, counted on the thread that parses them, and the count the two
+        // alternate-scroll fractions above were taken under. See WheelAxis.
+        private int _screenSwitches;
+        private int _wheelKeysScreen;
+
         // Also consulted during a write, when a ring trim would otherwise shift a parked viewport.
         private bool _followBottom = true;
 
@@ -4191,6 +4196,11 @@ namespace Iciclecreek.Terminal
             if (_bufferWriteInProgress && e.Buffer == XT.Common.BufferType.Normal)
                 NoteNormalReturn();
 
+            // Counted here, as the switch is parsed, rather than in the UI post below: a wheel event
+            // handled before that post runs would otherwise still add to the previous screen's
+            // alternate-scroll fractions.
+            Interlocked.Increment(ref _screenSwitches);
+
             Dispatcher.UIThread.Post(() =>
             {
                 var oldValue = _isAlternateBuffer;
@@ -4217,11 +4227,6 @@ namespace Iciclecreek.Terminal
                     // over is gone.
                     ClearLocalGestures();
                     _lastReportedMotion = null;
-
-                    // Alternate-scroll fractions belong to the screen they were spun on, like the
-                    // selection: a remainder left by one full-screen program must not become an
-                    // arrow key in the next one.
-                    _wheelResidualKeys = _wheelResidualX = 0;
 
                     RaisePropertyChanged(IsAlternateBufferProperty, oldValue, _isAlternateBuffer);
                 }
