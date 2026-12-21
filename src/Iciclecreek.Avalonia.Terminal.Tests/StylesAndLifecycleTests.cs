@@ -216,18 +216,26 @@ public class StylesAndLifecycleTests
 
             writer.Start();
 
-            Assert.DoesNotThrow(() =>
+            try
             {
-                for (var i = 0; i < 40; i++)
+                Assert.DoesNotThrow(() =>
                 {
-                    window.Width = 300 + (i % 7) * 30;
-                    window.UpdateLayout();
-                    Dispatcher.UIThread.RunJobs();
-                }
-            });
-
-            Volatile.Write(ref stop, true);
-            writer.Join(TimeSpan.FromSeconds(5));
+                    for (var i = 0; i < 40; i++)
+                    {
+                        window.Width = 300 + (i % 7) * 30;
+                        window.UpdateLayout();
+                        Dispatcher.UIThread.RunJobs();
+                    }
+                });
+            }
+            finally
+            {
+                // Stopped even when the resizes fail. Left running, the writer would push into the
+                // connection after pty.Done() below completes it, and that throws on a background
+                // thread -- killing the test host, the very failure this test was rewritten to avoid.
+                Volatile.Write(ref stop, true);
+                writer.Join(TimeSpan.FromSeconds(5));
+            }
 
             // The read loop came through the overlap still working: output pushed after it lands.
             pty.Push("\r\nend-of-output\r\n");
