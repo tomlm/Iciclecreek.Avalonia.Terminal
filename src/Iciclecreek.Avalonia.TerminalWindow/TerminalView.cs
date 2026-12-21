@@ -3756,17 +3756,12 @@ namespace Iciclecreek.Terminal
                 var modifiers = ConvertAvaloniaModifiers(e.KeyModifiers);
                 var hasAlt = (modifiers & XT.Input.KeyModifiers.Alt) != 0;
 
-                // Windows ConPTY limitation: There is no VT sequence for plain ESCAPE key.
-                // When ENABLE_VIRTUAL_TERMINAL_INPUT is enabled (by cmd.exe), the only way
-                // to send ESCAPE is via Win32 INPUT_RECORD format. Always use Win32 for ESC on Windows.
-                bool isWindows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
-                bool isEscapeKey = e.Key == Key.Escape;
-                // The Escape exception does NOT apply while Kitty is negotiated. It exists because
-                // ConPTY has no VT sequence for a plain Escape, so Win32 records are the only way to
-                // deliver one -- but an application that asked for CSI-u is not reading VT sequences
-                // for Escape either, it is reading CSI 27 u, and the terminal can send that. Without
-                // this, every Escape on Windows took the Win32 path and a negotiated application
-                // never received the encoding it had asked for.
+                // Win32 INPUT_RECORDs only when the host asked for them (CSI ? 9001 h), Escape
+                // included. Escape used to take this path on Windows whatever the host had asked,
+                // and a host that cannot read the records -- the Windows 10 inbox ConPTY, or a
+                // connection that is not ConPTY at all, such as SSH -- received the record as
+                // literal text. A current ConPTY asks for the mode as it starts, so it still gets
+                // records; anything else gets a bare ESC, as every other key already did.
                 //
                 // Win32 input MODE keeps its precedence unconditionally: that is a different
                 // transport rather than a competing encoding, and a process reading INPUT_RECORDs is
