@@ -184,18 +184,34 @@ public class StylesAndLifecycleTests
         // A race rather than a state, so this cannot prove the lock is there. What it does is drive
         // both sides hard enough that an unlocked version has a real chance of throwing -- and
         // assert the terminal is still coherent afterwards.
-        var view = new TerminalView { Process = "" };
-        var window = new Window { Width = 800, Height = 600, Content = view };
+        //
+        // Output goes in through a connection, so it reaches the emulator the way a pty's does: on the
+        // view's read loop, inside the lock a resize takes. This test used to call view.Terminal.Write
+        // from its own thread, which skips that lock -- it raced the emulator against itself rather than
+        // testing the view, and crashed the test host on CI whenever the timing lined up.
+        //
+        // Small on purpose: output through the view invalidates it, so each resize renders a frame, and
+        // at 800x600 with a full scrollback the 40 resizes took about 8 seconds.
+        var view = new TerminalView { Process = "", BufferSize = 50 };
+        var window = new Window { Width = 400, Height = 200, Content = view };
         window.Show();
         window.UpdateLayout();
+        var pty = new PushConnection();
+        view.AttachConnection(pty);
 
         try
         {
             var stop = false;
+            var chunk = string.Concat(Enumerable.Repeat("some output line\r\n", 20));
             var writer = new Thread(() =>
             {
+                // Paced, because the queue is unbounded: the point is output arriving DURING the
+                // resizes, not a backlog the read loop is still draining long after them.
                 while (!Volatile.Read(ref stop))
-                    view.Terminal.Write("some output line\r\n");
+                {
+                    pty.Push(chunk);
+                    Thread.Sleep(2);
+                }
             }) { IsBackground = true };
 
             writer.Start();
@@ -204,7 +220,7 @@ public class StylesAndLifecycleTests
             {
                 for (var i = 0; i < 40; i++)
                 {
-                    window.Width = 600 + (i % 7) * 30;
+                    window.Width = 300 + (i % 7) * 30;
                     window.UpdateLayout();
                     Dispatcher.UIThread.RunJobs();
                 }
@@ -213,9 +229,49 @@ public class StylesAndLifecycleTests
             Volatile.Write(ref stop, true);
             writer.Join(TimeSpan.FromSeconds(5));
 
+            // The read loop came through the overlap still working: output pushed after it lands.
+            pty.Push("\r\nend-of-output\r\n");
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!BufferContains(view, "end-of-output") && DateTime.UtcNow < deadline)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert.That(BufferContains(view, "end-of-output"), Is.True, "output stopped reaching the terminal");
+
             Assert.That(view.Terminal.Cols, Is.GreaterThan(0));
             Assert.That(view.Terminal.Buffer.Length, Is.GreaterThan(0));
         }
-        finally { window.Close(); }
+        finally
+        {
+            pty.Done();
+            window.Close();
+        }
+    }
+
+    /// <summary>
+    /// Whether the buffer holds <paramref name="text"/> on one row, read under the view's terminal lock:
+    /// the read loop may still be writing, and reading a buffer mid-write is the very race above.
+    /// </summary>
+    private static bool BufferContains(TerminalView view, string text)
+    {
+        var terminalLock = typeof(TerminalView)
+            .GetField("_terminalLock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(view)!;
+        lock (terminalLock)
+        {
+            var buffer = view.Terminal.Buffer;
+            for (var y = 0; y < buffer.Length; y++)
+            {
+                var line = buffer.GetLine(y);
+                if (line == null) continue;
+                var row = new System.Text.StringBuilder(line.Length);
+                for (var x = 0; x < line.Length; x++)
+                    row.Append(string.IsNullOrEmpty(line[x].Content) ? " " : line[x].Content);
+                if (row.ToString().Contains(text))
+                    return true;
+            }
+            return false;
+        }
     }
 }
