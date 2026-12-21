@@ -16,6 +16,27 @@ control.PointerOptions = control.PointerOptions with
 };
 ```
 
+## Read-only mode
+
+Set `control.IsReadOnly = true` on the UI thread to lock one pane. Set it to `false`
+(the default) to allow fresh input. The setting survives template changes, process launches
+and attaching a new connection. It is independent of the application's Keyboard Action
+Mode (KAM). Unlocking the pane leaves KAM unchanged.
+
+The lock drops all PTY input from this view, including `SendInputAsync`, startup bytes,
+paste announcements, keyboard and IME input, mouse and focus reports, and automatic
+replies to terminal queries. A program waiting for a reply may pause. `CutAsync` and
+`SelectInputAsync` return false because they require sending keystrokes. Output, PTY
+resizing, drag and Shift+arrow selection, copy, search, scrolling and host shortcuts
+remain available. Other writers with direct access to the connection are outside this lock.
+
+Locking discards queued input and pending startup bytes, even if you unlock immediately.
+A paste awaiting confirmation expires. Held strokes and button reports do not resume
+on unlock. A write that passed the final check immediately before `Stream.WriteAsync`
+is in flight and can finish and flush after locking. The UI does not wait for it.
+`InputSent` reports an attempt before queueing. A handler can still prevent delivery
+by locking the pane, and attempts made while locked raise no event.
+
 ## Returning to live output
 
 With `AutoScrollToBottom` enabled (the default), the view follows new output when already at the bottom.

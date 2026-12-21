@@ -46,6 +46,97 @@ public class PointerOptionsTests
     }
 
     [AvaloniaTest]
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Read_only_keeps_mouse_selection_and_scroll_local_and_retires_reports(bool trackingSuspended)
+    {
+        using var mouse = new Mouse();
+        var pty = new RecordingConnection();
+        mouse.View.AttachConnection(pty);
+        var bottom = mouse.FillScrollback();
+        mouse.Write(Track);
+        mouse.Press();
+        mouse.Chord(PointerUpdateKind.RightButtonPressed, KeyModifiers.None);
+        var downs = pty.Written;
+        Assert.That(downs, Is.EqualTo("\x1b[<0;1;1M\x1b[<2;1;1M"));
+        if (trackingSuspended)
+            mouse.Write("\x1b[?1003l");
+        mouse.View.IsReadOnly = true;
+        mouse.Move(drag: true);
+        mouse.Wheel(1);
+        Assert.That(mouse.View.ViewportY, Is.LessThan(bottom));
+        mouse.View.IsReadOnly = false;
+        if (trackingSuspended)
+            mouse.Write(Track);
+        mouse.LoseCapture();
+        mouse.Release();
+        mouse.Button(MouseButton.Right, false, false);
+        Assert.That(pty.Written, Is.EqualTo(downs));
+
+        mouse.View.IsReadOnly = true;
+        mouse.Move();
+        mouse.Press();
+        mouse.Chord(PointerUpdateKind.RightButtonPressed, KeyModifiers.None);
+        mouse.Move(drag: true, x: 50);
+        mouse.Release();
+        Assert.That(mouse.Selected, Is.Not.Empty);
+        mouse.Write("\x1b[?1049h" + Track);
+        mouse.Move();
+        mouse.Wheel(-1);
+        mouse.Press();
+        mouse.View.IsReadOnly = false;
+        mouse.Release();
+        Assert.That(pty.Written, Is.EqualTo(downs));
+        mouse.Move();
+        Assert.That(pty.Written[downs.Length..], Does.StartWith("\x1b[<35;"));
+    }
+
+    [AvaloniaTest]
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Read_only_drops_both_wheel_axes_and_their_fractions(bool tracking)
+    {
+        using var mouse = new Mouse(connected: false);
+        var pty = new RecordingConnection();
+        mouse.View.AttachConnection(pty);
+        mouse.View.AlternateScrollKeysPerNotch = 1;
+        mouse.Write(AltScreen + (tracking ? Track : "\x1b[?1007h"));
+
+        mouse.WheelXY(.75, .75);
+        mouse.View.IsReadOnly = true;
+        Assert.That(mouse.WheelXY(1, 0).Handled, Is.False);
+        mouse.WheelXY(1.75, 1.75);
+        Assert.That(pty.Written, Is.Empty);
+
+        mouse.View.IsReadOnly = false;
+        mouse.WheelXY(.25, .25);
+        Assert.That(pty.Written, Is.Empty);
+        mouse.WheelXY(.75, .75);
+        Assert.That(pty.Written, Is.EqualTo(tracking
+            ? "\x1b[<64;1;1M\x1b[<66;1;1M" : "\x1b[A\x1b[D"));
+    }
+
+    [AvaloniaTest]
+    public void A_wheel_callback_cannot_forward_the_event_that_unlocked_the_view()
+    {
+        using var mouse = new Mouse();
+        mouse.Write(Track);
+        mouse.View.IsReadOnly = true;
+        mouse.View.PointerOptions = new()
+        {
+            ScrollMultiplierSelector = _ =>
+            {
+                mouse.View.IsReadOnly = false;
+                return 1;
+            }
+        };
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.Empty);
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Does.StartWith("\x1b[<64;"));
+    }
+
+    [AvaloniaTest]
     [TestCase("left-first")]
     [TestCase("right-first")]
     [TestCase("consume-up")]

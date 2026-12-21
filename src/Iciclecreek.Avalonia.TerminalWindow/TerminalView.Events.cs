@@ -768,6 +768,8 @@ namespace Iciclecreek.Terminal
         /// reports.
         /// </summary>
         /// <remarks>
+        /// Reports an attempt before the write is queued. A read-only pane skips this event.
+        /// Locking in the handler or before delivery prevents the write.
         /// Diagnostic. A program that behaves differently because of something the TERMINAL said is
         /// otherwise impossible to explain from the outside — the process's own output shows the decision
         /// but never the cause, and focus and mouse reports do not pass through the emulator's
