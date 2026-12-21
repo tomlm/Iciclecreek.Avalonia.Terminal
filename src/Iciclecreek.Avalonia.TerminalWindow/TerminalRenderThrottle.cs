@@ -89,10 +89,15 @@ namespace Iciclecreek.Terminal
             // assembly opts out -- that frame's post or timer never runs, and a flag read on its own would
             // stay true and turn every later request away. So a request on a different dispatcher schedules a
             // fresh frame, and the stale one, if it ever runs, finds it is no longer the owner (see Flush).
-            var dispatcher = Dispatcher.UIThread;
+            //
+            // The dispatcher is read inside the lock. Read before it, a request could take the OLD dispatcher,
+            // stall, and then -- after a request on the replacement had claimed the frame -- hand ownership
+            // back to the old one: a frame that never runs, and a batch the replacement then refuses.
+            Dispatcher dispatcher;
             bool schedule;
             lock (Pending)
             {
+                dispatcher = Dispatcher.UIThread;
                 Pending.Add(control);
                 schedule = !_frameScheduled || _frameDispatcher != dispatcher;
                 if (schedule)

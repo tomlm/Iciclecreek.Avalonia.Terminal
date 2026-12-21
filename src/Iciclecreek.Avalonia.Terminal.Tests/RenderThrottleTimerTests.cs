@@ -36,13 +36,14 @@ public class RenderThrottleTimerTests
     }
 
     /// <summary>
-    /// A frame interval of one second, the last frame 900 ms ago: the next request waits about 100 ms on the
-    /// timer, with 900 ms of slack before a slow machine could push it onto the immediate path instead.
+    /// A frame interval of one second, the last frame 100 ms ago: the next request waits about 900 ms on the
+    /// timer, so a slow machine would have to stall 900 ms before the request to push it onto the immediate
+    /// path instead.
     /// </summary>
     private static void NextRequestTakesTheDelayedPath()
     {
         TerminalRenderThrottle.TargetFrameRate = 1;
-        Field("_lastFrame").SetValue(null, DateTime.UtcNow - TimeSpan.FromMilliseconds(900));
+        Field("_lastFrame").SetValue(null, DateTime.UtcNow - TimeSpan.FromMilliseconds(100));
     }
 
     private static Dispatcher AnotherThreadsDispatcher()
@@ -106,7 +107,17 @@ public class RenderThrottleTimerTests
             Assert.That(CachedTimer?.IsEnabled, Is.True, "sanity: the request armed the delay timer");
 
             Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "the delayed frame never flushed");
-            Assert.That(CachedTimer!.Dispatcher, Is.SameAs(Dispatcher.UIThread));
+            var first = CachedTimer!;
+            Assert.That(first.Dispatcher, Is.SameAs(Dispatcher.UIThread));
+
+            // The point of the cache: the next delayed frame re-arms the same timer, not a new one.
+            NextRequestTakesTheDelayedPath();
+            new Border().RequestInvalidate();
+            RunPostedWork();
+            Assert.That(CachedTimer, Is.SameAs(first), "a second delayed frame built a new timer");
+            Assert.That(first.IsEnabled, Is.True, "sanity: the second request re-armed it");
+
+            Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "the second delayed frame never flushed");
         }
         finally { Restore(); }
     }
