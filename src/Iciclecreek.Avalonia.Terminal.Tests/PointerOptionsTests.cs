@@ -710,6 +710,28 @@ public class PointerOptionsTests
         Assert.That(records.Select(r => r.Split(';')[3]), Is.EqualTo(new[] { "1", "0", "1", "0", "1", "0" }));
     }
 
+    [AvaloniaTest]
+    [TestCase("legacy")]
+    [TestCase("win32")]
+    public void A_locked_keyboard_drops_alternate_scroll_keys_in_every_encoding(string encoding)
+    {
+        using var mouse = new Mouse();
+        mouse.View.Terminal.Options.KeyboardActionModeAllowed = true;
+        mouse.Write((encoding == "win32" ? "\x1b[?9001h" : "") + AltScreen + "\x1b[2h");   // KAM: lock
+        Assert.That(mouse.View.Terminal.KeyboardLocked, Is.True);
+        mouse.Wheel(1);
+        mouse.Wheel(.25);   // three quarters of a line, which must not be kept for later
+        Assert.That(mouse.Sent, Is.Empty);
+
+        // Spun while locked, so not replayed once the keyboard is unlocked: another quarter notch
+        // is still short of a whole line.
+        mouse.Write("\x1b[2l");
+        mouse.Wheel(.25);
+        Assert.That(mouse.Sent, Is.Empty);
+        mouse.Wheel(.25);
+        Assert.That(mouse.Sent, Is.Not.Empty);
+    }
+
     private sealed class Mouse : IDisposable
     {
         private readonly Window _window;

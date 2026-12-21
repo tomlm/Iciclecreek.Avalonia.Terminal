@@ -452,6 +452,13 @@ namespace Iciclecreek.Terminal
                 && _terminal.MouseTrackingMode == XT.Input.MouseTrackingMode.None
                 && IsLive)
             {
+                // The arrows are keystrokes, so a keyboard the application locked (KAM) drops them.
+                // The emulator refuses its own generators while locked, but the Win32 records are
+                // built here, so without this they alone got through. Checked before accumulating,
+                // so notches spun while locked are not replayed after the unlock.
+                if (IsKeyboardLocked)
+                    return;
+
                 var lines = TakeWheelSteps(ref _wheelResidual, delta * 3);
                 if (lines == 0)
                     return;
