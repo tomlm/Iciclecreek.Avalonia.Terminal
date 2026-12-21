@@ -43,8 +43,9 @@ public sealed record TerminalPointerOptions
 
     /// <summary>
     /// Scale vertical wheel deltas before accumulating fractional steps. One notch normally
-    /// scrolls three local lines, sends one application report, or sends three cursor keys on the
-    /// alternate screen. Zero consumes the wheel silently.
+    /// scrolls three local lines, sends one application report, or sends cursor keys on the
+    /// alternate screen (one on Windows, as Windows Terminal does; three elsewhere, as Ghostty
+    /// does). Zero consumes the wheel silently.
     /// </summary>
     public double MouseScrollMultiplier
     {

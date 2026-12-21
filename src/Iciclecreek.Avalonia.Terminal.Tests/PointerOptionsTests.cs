@@ -638,6 +638,27 @@ public class PointerOptionsTests
     }
 
     [AvaloniaTest]
+    public void With_one_key_per_notch_the_wheel_sends_one_cursor_key_and_caps_at_twelve()
+    {
+        using var mouse = new Mouse();
+        mouse.View.AlternateScrollKeysPerNotch = 1;   // the Windows default, as Windows Terminal sends
+        mouse.Write(AltScreen);
+        mouse.Wheel(1);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A"));
+        mouse.Wheel(.5);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A"));
+        mouse.Wheel(-20);
+        Assert.That(mouse.Sent, Is.EqualTo("\x1b[A" + string.Concat(Enumerable.Repeat("\x1b[B", 12))));
+    }
+
+    [AvaloniaTest]
+    public void Keys_per_notch_default_to_one_on_Windows_and_three_elsewhere()
+    {
+        var view = new TerminalView { Process = "" };
+        Assert.That(view.AlternateScrollKeysPerNotch, Is.EqualTo(OperatingSystem.IsWindows() ? 1 : 3));
+    }
+
+    [AvaloniaTest]
     public void Alternate_scroll_follows_application_cursor_keys()
     {
         using var mouse = new Mouse();
@@ -742,6 +763,9 @@ public class PointerOptionsTests
 
         public Mouse(bool connected = true)
         {
+            // Pinned so alternate-scroll expectations hold on every platform; Windows' value of one
+            // and the platform default have tests of their own.
+            View.AlternateScrollKeysPerNotch = 3;
             _window = TerminalHost.Show(View);
             _window.UpdateLayout();
             if (connected)

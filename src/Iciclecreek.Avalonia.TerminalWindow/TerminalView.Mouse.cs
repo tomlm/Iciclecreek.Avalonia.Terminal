@@ -444,7 +444,7 @@ namespace Iciclecreek.Terminal
 
             // Alternate scroll (DECSET 1007). The alternate screen has no scrollback, so scrolling
             // locally does nothing there; a pager or full-screen program that never asked for the
-            // mouse scrolls by cursor keys instead, three per notch like local lines. Not under any
+            // mouse scrolls by cursor keys instead, AlternateScrollKeysPerNotch of them. Not under any
             // mouse tracking, press-only X10 and host-disabled reporting included: an application
             // tracking the mouse reads arrows as cursor movement, not as scrolling.
             if (_terminal.IsAlternateBufferActive
@@ -459,7 +459,8 @@ namespace Iciclecreek.Terminal
                 if (IsKeyboardLocked)
                     return;
 
-                var lines = TakeWheelSteps(ref _wheelResidual, delta * 3);
+                var keysPerNotch = AlternateScrollKeysPerNotch;
+                var lines = TakeWheelSteps(ref _wheelResidual, delta * keysPerNotch);
                 if (lines == 0)
                     return;
 
@@ -470,8 +471,8 @@ namespace Iciclecreek.Terminal
                     : EncodeSyntheticKey(Key.Down, XT.Input.Key.DownArrow, "ArrowDown");
                 if (arrow.Length > 0)
                 {
-                    // Capped at three times the application path's twelve reports per event.
-                    var repeated = string.Concat(Enumerable.Repeat(arrow, Math.Min(Math.Abs(lines), 36)));
+                    // Capped at twelve notches' worth, the application path's limit per event.
+                    var repeated = string.Concat(Enumerable.Repeat(arrow, Math.Min(Math.Abs(lines), 12 * keysPerNotch)));
                     await SendToPtyAsync(repeated, session: session).ConfigureAwait(false);
                 }
                 return;
@@ -480,6 +481,18 @@ namespace Iciclecreek.Terminal
             // A positive wheel delta moves the viewport toward older lines.
             ScrollLines(-TakeWheelSteps(ref _wheelResidual, delta * 3));
         }
+
+        /// <summary>
+        /// Cursor keys one wheel notch sends under alternate scroll: one on Windows, as Windows Terminal
+        /// sends, and three elsewhere, as Ghostty sends (which is also the local lines per notch).
+        /// </summary>
+        /// <remarks>
+        /// Separate from <see cref="TerminalPointerOptions.MouseScrollMultiplier"/> on purpose: that
+        /// scales every wheel path, and lowering it on Windows would also slow local scrolling and
+        /// hand mouse-tracking applications one report per three notches. Internal and settable so
+        /// tests can pin either platform's value.
+        /// </remarks>
+        internal int AlternateScrollKeysPerNotch { get; set; } = OperatingSystem.IsWindows() ? 1 : 3;
 
         /// <summary>
         /// Add <paramref name="step"/> to a running remainder and hand back the whole steps that have
