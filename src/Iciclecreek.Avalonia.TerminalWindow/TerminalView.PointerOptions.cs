@@ -40,7 +40,7 @@ public partial class TerminalView
     {
         _lastClick = null;
         _lastReportedMotion = null;
-        _wheelResidual = _wheelResidualApp = 0;
+        _wheelResidual = _wheelResidualApp = _wheelResidualKeys = _wheelResidualX = _wheelResidualAppX = 0;
     }
 
     private void ClearPointerSession()
