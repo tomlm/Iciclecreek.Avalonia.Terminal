@@ -245,4 +245,46 @@ public class KittyDispatchOrderTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaTest]
+    public void Escape_is_a_bare_ESC_until_the_host_asks_for_Win32_records()
+    {
+        // Escape used to take the Win32 path on Windows whether or not the host had asked for
+        // win32-input-mode, and a host that cannot read INPUT_RECORDs -- the Windows 10 inbox ConPTY,
+        // or a connection that is not ConPTY at all -- received the record as literal text. On
+        // Windows this is the regression test; elsewhere that path never applied, so it guards the
+        // default.
+        var (view, pty, window) = LiveView(negotiate: false);
+        try
+        {
+            Press(view, Key.Escape, KeyModifiers.None, PhysicalKey.Escape);
+            Release(view, Key.Escape, KeyModifiers.None, PhysicalKey.Escape);
+            var sent = AwaitAfter(pty, 0);
+
+            Assert.That(sent, Is.EqualTo("\u001b"), "a bare ESC, and nothing on release: " + Readable(sent));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public void Escape_is_a_down_and_up_record_once_the_host_asks_for_Win32_input_mode()
+    {
+        var (view, pty, window) = LiveView(negotiate: false);
+        try
+        {
+            view.Terminal.Write("\u001b[?9001h");
+            Dispatcher.UIThread.RunJobs();
+
+            Press(view, Key.Escape, KeyModifiers.None, PhysicalKey.Escape);
+            Release(view, Key.Escape, KeyModifiers.None, PhysicalKey.Escape);
+            var sent = AwaitAfter(pty, 0);
+
+            // ESC [ Vk ; Sc ; Uc ; Kd ; Cs ; Rc _ -- VK_ESCAPE is 27, Kd is 1 down and 0 up.
+            var records = sent.Split('_', StringSplitOptions.RemoveEmptyEntries);
+            Assert.That(records, Has.Length.EqualTo(2), Readable(sent));
+            Assert.That(records, Has.All.StartsWith("\u001b[27;"), Readable(sent));
+            Assert.That(records.Select(r => r.Split(';')[3]), Is.EqualTo(new[] { "1", "0" }), Readable(sent));
+        }
+        finally { window.Close(); }
+    }
 }
