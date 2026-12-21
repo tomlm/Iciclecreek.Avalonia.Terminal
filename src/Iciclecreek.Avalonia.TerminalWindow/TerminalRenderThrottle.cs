@@ -62,8 +62,12 @@ namespace Iciclecreek.Terminal
 
         // State
         private static bool _frameScheduled;
+        private static Dispatcher? _frameDispatcher;   // the dispatcher the scheduled frame belongs to
         private static DispatcherTimer? _delayTimer;
         private static DateTime _lastFrame = DateTime.MinValue;
+
+        // Cached so the immediate path posts no per-frame closure: the owning dispatcher rides as the state.
+        private static readonly System.Threading.SendOrPostCallback FlushPosted = state => Flush((Dispatcher)state!);
 
         /// <summary>
         /// Request that a control be invalidated on the next coordinated frame.
@@ -79,20 +83,30 @@ namespace Iciclecreek.Terminal
             // queued with no frame coming, and the screen keeps whatever it last painted until something
             // else happens to request another. That is the last frame of a burst, which is the one that
             // matters: output stops, and the terminal is left showing text the buffer no longer has.
+            //
+            // A frame counts as scheduled only on the dispatcher it was scheduled on. When Dispatcher.UIThread
+            // is replaced while a frame is pending -- Avalonia.Headless replaces it between tests unless an
+            // assembly opts out -- that frame's post or timer never runs, and a flag read on its own would
+            // stay true and turn every later request away. So a request on a different dispatcher schedules a
+            // fresh frame, and the stale one, if it ever runs, finds it is no longer the owner (see Flush).
+            var dispatcher = Dispatcher.UIThread;
             bool schedule;
             lock (Pending)
             {
                 Pending.Add(control);
-                schedule = !_frameScheduled;
+                schedule = !_frameScheduled || _frameDispatcher != dispatcher;
                 if (schedule)
+                {
                     _frameScheduled = true;
+                    _frameDispatcher = dispatcher;
+                }
             }
 
             if (schedule)
-                ScheduleFrame();
+                ScheduleFrame(dispatcher);
         }
 
-        private static void ScheduleFrame()
+        private static void ScheduleFrame(Dispatcher dispatcher)
         {
             // Sampled once. Read twice, a rate change landing between the comparison and the subtraction below
             // yields a NEGATIVE delay: no interval a timer can wait out, and the frame would never come.
@@ -106,22 +120,21 @@ namespace Iciclecreek.Terminal
             // the repaint it leads to still runs at Render, above both.
             if (elapsed >= interval)
             {
-                Dispatcher.UIThread.Post(Flush, DispatcherPriority.Input);
+                dispatcher.Post(FlushPosted, dispatcher, DispatcherPriority.Input);
                 return;
             }
 
             // Otherwise schedule a delayed flush on a reusable DispatcherTimer, which spares each frame a
             // Task.Delay timer and an async state machine; the post below still captures the delay.
             var delay = interval - elapsed;
-            Dispatcher.UIThread.Post(() =>
+            dispatcher.Post(() =>
             {
-                // A timer belongs to the dispatcher it was created on. When Dispatcher.UIThread is replaced --
-                // Avalonia.Headless replaces it between tests unless an assembly opts out -- a timer cached under
-                // the old one never ticks again: _frameScheduled stays true and no terminal repaints for the rest
-                // of the process. So a cached timer is reused only while it belongs to the current dispatcher.
-                if (_delayTimer?.Dispatcher != Dispatcher.UIThread)
+                // A timer belongs to the dispatcher it was created on, and one cached under a dispatcher that
+                // has since been replaced never ticks again. So a cached timer is reused only while it belongs
+                // to the dispatcher this frame is scheduled on.
+                if (_delayTimer?.Dispatcher != dispatcher)
                 {
-                    _delayTimer = new DispatcherTimer(DispatcherPriority.Input, Dispatcher.UIThread);
+                    _delayTimer = new DispatcherTimer(DispatcherPriority.Input, dispatcher);
                     _delayTimer.Tick += OnDelayElapsed;
                 }
                 _delayTimer.Interval = delay;
@@ -132,16 +145,23 @@ namespace Iciclecreek.Terminal
         private static void OnDelayElapsed(object? sender, EventArgs e)
         {
             // The timer that ticked, not whatever _delayTimer holds by now.
-            ((DispatcherTimer)sender!).Stop();
-            Flush();
+            var timer = (DispatcherTimer)sender!;
+            timer.Stop();
+            Flush(timer.Dispatcher);
         }
 
-        private static void Flush()
+        private static void Flush(Dispatcher owner)
         {
             Control[] batch;
 
             lock (Pending)
             {
+                // A frame scheduled on a dispatcher that has since been replaced is not this one's to drain:
+                // the replacement scheduled its own frame for the same batch (see RequestInvalidate), and a
+                // stale callback clearing the flag here would leave that frame's controls with none coming.
+                if (owner != _frameDispatcher)
+                    return;
+
                 // Cleared HERE, with the drain. Clearing it first leaves a window in which a request sees a
                 // frame still scheduled, adds itself, and is then thrown away by the very drain it was
                 // racing.

@@ -7,15 +7,15 @@ using NUnit.Framework;
 namespace Iciclecreek.Terminal.Tests;
 
 /// <summary>
-/// The render throttle's delayed frame, which waits out the rest of the frame interval on a cached
-/// <see cref="DispatcherTimer"/>. A timer belongs to the dispatcher it was created on, so one cached under a
-/// dispatcher that has since been replaced (Avalonia.Headless replaces Dispatcher.UIThread between tests
-/// unless an assembly opts out) never ticks: the frame never flushes and no terminal repaints again.
+/// The render throttle across a replaced UI dispatcher. A timer, a post and a scheduled frame all belong to
+/// the dispatcher they were made on, so when Dispatcher.UIThread is replaced (Avalonia.Headless replaces it
+/// between tests unless an assembly opts out) none of them run again. The throttle has to notice, or a
+/// stale frame stays "scheduled" and no terminal repaints for the rest of the process.
 /// </summary>
 /// <remarks>
-/// This suite shares one dispatcher across the assembly, so a replaced dispatcher is simulated: a timer is
-/// created on a background thread, which binds it to that thread's dispatcher, one that never runs. The
-/// throttle is static state shared by every test, so each test puts it back whatever happens.
+/// This suite shares one dispatcher across the assembly, so a replaced dispatcher is simulated with the one
+/// a background thread gets: <c>Dispatcher.CurrentDispatcher</c> creates one per thread, and it never runs.
+/// The throttle is static state shared by every test, so each test puts it back whatever happens.
 /// </remarks>
 [TestFixture]
 public class RenderThrottleTimerTests
@@ -23,7 +23,11 @@ public class RenderThrottleTimerTests
     private static FieldInfo Field(string name)
         => typeof(TerminalRenderThrottle).GetField(name, BindingFlags.NonPublic | BindingFlags.Static)!;
 
+    private static HashSet<Control> Pending => (HashSet<Control>)Field("Pending").GetValue(null)!;
+
     private static bool FrameScheduled => (bool)Field("_frameScheduled").GetValue(null)!;
+
+    private static Dispatcher? FrameDispatcher => (Dispatcher?)Field("_frameDispatcher").GetValue(null);
 
     private static DispatcherTimer? CachedTimer
     {
@@ -31,8 +35,27 @@ public class RenderThrottleTimerTests
         set => Field("_delayTimer").SetValue(null, value);
     }
 
-    /// <summary>A frame "just happened", so the next request has to wait out the interval on the timer.</summary>
-    private static void FrameJustFlushed() => Field("_lastFrame").SetValue(null, DateTime.UtcNow);
+    /// <summary>
+    /// A frame interval of one second, the last frame 900 ms ago: the next request waits about 100 ms on the
+    /// timer, with 900 ms of slack before a slow machine could push it onto the immediate path instead.
+    /// </summary>
+    private static void NextRequestTakesTheDelayedPath()
+    {
+        TerminalRenderThrottle.TargetFrameRate = 1;
+        Field("_lastFrame").SetValue(null, DateTime.UtcNow - TimeSpan.FromMilliseconds(900));
+    }
+
+    private static Dispatcher AnotherThreadsDispatcher()
+    {
+        Dispatcher other = null!;
+        var thread = new Thread(() => other = Dispatcher.CurrentDispatcher);
+        thread.Start();
+        thread.Join();
+        Assert.That(other, Is.Not.SameAs(Dispatcher.UIThread), "sanity: a different dispatcher");
+        return other;
+    }
+
+    private static void RunPostedWork() => Dispatcher.UIThread.RunJobs();
 
     private static bool PumpUntilFlushed(TimeSpan limit)
     {
@@ -47,19 +70,27 @@ public class RenderThrottleTimerTests
         return !FrameScheduled;
     }
 
-    /// <summary>Leaves nothing stuck for the rest of the suite, which renders through the same throttle.</summary>
-    private static void Restore()
+    private int _rate;
+
+    [SetUp]
+    public void CaptureRate() => _rate = TerminalRenderThrottle.TargetFrameRate;
+
+    /// <summary>Leaves nothing armed or stuck for the rest of the suite, which renders through the same throttle.</summary>
+    private void Restore()
     {
+        // An armed timer on the current dispatcher would otherwise tick later and drain another test's frame.
+        var timer = CachedTimer;
+        if (timer != null && timer.Dispatcher == Dispatcher.UIThread)
+            timer.Stop();
         CachedTimer = null;
-        if (FrameScheduled)
+
+        lock (Pending)
         {
-            var pending = (System.Collections.Generic.HashSet<Control>)Field("Pending").GetValue(null)!;
-            lock (pending)
-            {
-                pending.Clear();
-                Field("_frameScheduled").SetValue(null, false);
-            }
+            Pending.Clear();
+            Field("_frameScheduled").SetValue(null, false);
+            Field("_frameDispatcher").SetValue(null, null);
         }
+        TerminalRenderThrottle.TargetFrameRate = _rate;
     }
 
     [AvaloniaTest]
@@ -69,12 +100,13 @@ public class RenderThrottleTimerTests
         {
             Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "sanity: no frame left in flight");
 
-            FrameJustFlushed();
+            NextRequestTakesTheDelayedPath();
             new Border().RequestInvalidate();
-            Assert.That(FrameScheduled, Is.True, "sanity: the request is waiting on the delayed path");
+            RunPostedWork();
+            Assert.That(CachedTimer?.IsEnabled, Is.True, "sanity: the request armed the delay timer");
 
             Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "the delayed frame never flushed");
-            Assert.That(CachedTimer?.Dispatcher, Is.SameAs(Dispatcher.UIThread));
+            Assert.That(CachedTimer!.Dispatcher, Is.SameAs(Dispatcher.UIThread));
         }
         finally { Restore(); }
     }
@@ -86,21 +118,69 @@ public class RenderThrottleTimerTests
         var thread = new Thread(() => stale = new DispatcherTimer(DispatcherPriority.Input));
         thread.Start();
         thread.Join();
-        Assert.That(stale.Dispatcher, Is.Not.SameAs(Dispatcher.UIThread),
-            "sanity: the planted timer must belong to some other dispatcher");
+        Assert.That(stale.Dispatcher, Is.Not.SameAs(Dispatcher.UIThread), "sanity: the planted timer is stale");
 
         try
         {
             Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "sanity: no frame left in flight");
             CachedTimer = stale;
 
-            FrameJustFlushed();
+            NextRequestTakesTheDelayedPath();
             new Border().RequestInvalidate();
+            RunPostedWork();
+            Assert.That(CachedTimer, Is.Not.SameAs(stale), "the stale timer was reused");
+            Assert.That(CachedTimer?.IsEnabled, Is.True, "sanity: the request armed the rebuilt timer");
 
             Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True,
                 "a frame scheduled on a timer from a replaced dispatcher never flushes");
-            Assert.That(CachedTimer, Is.Not.SameAs(stale));
-            Assert.That(CachedTimer?.Dispatcher, Is.SameAs(Dispatcher.UIThread));
+            Assert.That(CachedTimer!.Dispatcher, Is.SameAs(Dispatcher.UIThread));
+        }
+        finally { Restore(); }
+    }
+
+    [AvaloniaTest]
+    public void A_frame_left_pending_on_a_replaced_dispatcher_does_not_block_new_frames()
+    {
+        var other = AnotherThreadsDispatcher();
+        try
+        {
+            Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "sanity: no frame left in flight");
+
+            // A frame was scheduled on a dispatcher that was then replaced: its post never runs.
+            lock (Pending)
+            {
+                Field("_frameScheduled").SetValue(null, true);
+                Field("_frameDispatcher").SetValue(null, other);
+            }
+
+            new Border().RequestInvalidate();
+            Assert.That(FrameDispatcher, Is.SameAs(Dispatcher.UIThread), "the request did not schedule a fresh frame");
+
+            Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "no frame ever flushed after the switch");
+        }
+        finally { Restore(); }
+    }
+
+    [AvaloniaTest]
+    public void A_flush_for_a_replaced_dispatcher_leaves_the_current_frame_alone()
+    {
+        var other = AnotherThreadsDispatcher();
+        var flush = typeof(TerminalRenderThrottle).GetMethod("Flush", BindingFlags.NonPublic | BindingFlags.Static)!;
+        try
+        {
+            Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "sanity: no frame left in flight");
+
+            NextRequestTakesTheDelayedPath();
+            new Border().RequestInvalidate();
+            RunPostedWork();
+            Assert.That(CachedTimer?.IsEnabled, Is.True, "sanity: the current frame is waiting on its timer");
+
+            // The old dispatcher's callback turns up after all.
+            flush.Invoke(null, new object[] { other });
+            Assert.That(FrameScheduled, Is.True, "a stale flush cleared the current frame's flag");
+            Assert.That(Pending, Has.Count.EqualTo(1), "a stale flush drained the current frame's batch");
+
+            Assert.That(PumpUntilFlushed(TimeSpan.FromSeconds(2)), Is.True, "the current frame never flushed");
         }
         finally { Restore(); }
     }
