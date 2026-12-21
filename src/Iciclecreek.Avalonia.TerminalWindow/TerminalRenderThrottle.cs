@@ -3,7 +3,6 @@ using Avalonia.Threading;
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace Iciclecreek.Terminal
 {
@@ -96,36 +95,45 @@ namespace Iciclecreek.Terminal
         private static void ScheduleFrame()
         {
             // Sampled once. Read twice, a rate change landing between the comparison and the subtraction below
-            // yields a NEGATIVE delay, which Task.Delay throws on and which would kill the scheduling loop.
+            // yields a NEGATIVE delay: no interval a timer can wait out, and the frame would never come.
             var interval = FrameInterval;
 
             var now = DateTime.UtcNow;
             var elapsed = now - _lastFrame;
 
-            // If enough time has passed, flush immediately on the UI thread at Input priority
-            // so sustained PTY floods never starve Ctrl+C or pointer input.
+            // Flushes run at Input priority, one step below Default, so the dispatcher handles pending OS input
+            // (a Ctrl+C, a click) before a flush queued during a flood of output. Flush itself only invalidates;
+            // the repaint it leads to still runs at Render, above both.
             if (elapsed >= interval)
             {
                 Dispatcher.UIThread.Post(Flush, DispatcherPriority.Input);
                 return;
             }
 
-            // Otherwise schedule a delayed flush on a reusable DispatcherTimer (zero async state machine alloc).
+            // Otherwise schedule a delayed flush on a reusable DispatcherTimer, which spares each frame a
+            // Task.Delay timer and an async state machine; the post below still captures the delay.
             var delay = interval - elapsed;
             Dispatcher.UIThread.Post(() =>
             {
-                if (_delayTimer == null)
+                // A timer belongs to the dispatcher it was created on. When Dispatcher.UIThread is replaced --
+                // Avalonia.Headless replaces it between tests unless an assembly opts out -- a timer cached under
+                // the old one never ticks again: _frameScheduled stays true and no terminal repaints for the rest
+                // of the process. So a cached timer is reused only while it belongs to the current dispatcher.
+                if (_delayTimer?.Dispatcher != Dispatcher.UIThread)
                 {
-                    _delayTimer = new DispatcherTimer(DispatcherPriority.Input);
-                    _delayTimer.Tick += (_, _) =>
-                    {
-                        _delayTimer.Stop();
-                        Flush();
-                    };
+                    _delayTimer = new DispatcherTimer(DispatcherPriority.Input, Dispatcher.UIThread);
+                    _delayTimer.Tick += OnDelayElapsed;
                 }
                 _delayTimer.Interval = delay;
                 _delayTimer.Start();
             }, DispatcherPriority.Input);
+        }
+
+        private static void OnDelayElapsed(object? sender, EventArgs e)
+        {
+            // The timer that ticked, not whatever _delayTimer holds by now.
+            ((DispatcherTimer)sender!).Stop();
+            Flush();
         }
 
         private static void Flush()
