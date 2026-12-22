@@ -1,9 +1,11 @@
 ![Icon](https://raw.githubusercontent.com/tomlm/Iciclecreek.Avalonia.Terminal/main/icon.png)
 
-# Iciclecreek.Avalonia.Terminal For Avalonia 12.x
+# Iciclecreek.Avalonia.Terminal For Avalonia 12.1.4 or later
 ![Terminal Demo](https://raw.githubusercontent.com/tomlm/Iciclecreek.Avalonia.Terminal/main/terminal.gif)
 
 A cross-platform XTerm terminal emulator control for [Avalonia UI](https://avaloniaui.net/) applications.
+
+Native text is the default. See [Font options](FontOptions.md) for the optional variable TrueType adapter for Avalonia 12.2.2.
 
 [![Build Status](https://github.com/tomlm/Iciclecreek.Avalonia.Terminal/actions/workflows/BuildAndRunTests.yml/badge.svg)](https://github.com/tomlm/Iciclecreek.Avalonia.Terminal/actions/workflows/BuildAndRunTests.yml)
 [![NuGet](https://img.shields.io/nuget/v/Iciclecreek.Avalonia.Terminal)](https://www.nuget.org/packages/Iciclecreek.Avalonia.Terminal)

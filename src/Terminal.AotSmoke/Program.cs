@@ -20,7 +20,7 @@ using Terminal.AotSmoke;
 // Headless by default, so CI can run it. --desktop opens a real window on the real platform, and --hold keeps
 // it up long enough to look at. Exits non-zero if any step failed; each step runs even if an earlier one did,
 // so one failure does not hide the next.
-internal static class Program
+internal static partial class Program
 {
     // Avalonia's clipboard and drag-and-drop on Windows are COM, which needs this on the UI thread.
     [STAThread]
@@ -168,6 +168,9 @@ internal static class Program
 
             return desktop ? "parsed; rendering is judged by looking at the window" : $"{red} red pixels";
         });
+
+        if (!desktop)
+            await Step("variable TrueType outlines", CheckVariableFont);
 
         await Step("TerminalWindow can be created", () =>
             Task.FromResult(new TerminalWindow { Process = "" }.GetType().Name));

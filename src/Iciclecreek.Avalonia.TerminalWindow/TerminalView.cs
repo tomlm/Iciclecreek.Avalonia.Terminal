@@ -480,6 +480,8 @@ namespace Iciclecreek.Terminal
             IconLayout? Icon = null,
             IBrush? HighlightBackground = null)
         {
+            public bool Varied { get; init; }
+
             /// <summary>Whether this run draws a picture rather than text.</summary>
             public bool IsImage => Placement is not null && Image is not null;
 
@@ -2822,6 +2824,7 @@ namespace Iciclecreek.Terminal
             if (change.Property == FontOptionsProperty || change.Property == FontFamilyProperty)
             {
                 _fontOptions = FontOptions;
+                _variableFonts = null;
                 _cellFaces.Clear();
                 _glyphTypefaces.Clear();
                 _fallbackGlyphs.Clear();
@@ -5032,7 +5035,10 @@ namespace Iciclecreek.Terminal
                 var run = new CachedTextRun(formattedText, runStartX, cellCount, fill,
                                             Glyphs: glyphs, Foreground: foreground,
                                             UnderlineStyle: underlineStyle, UnderlineBrush: underlineBrush,
-                                            Blocks: blocks, Icon: iconLayout, HighlightBackground: highlight);
+                                            Blocks: blocks, Icon: iconLayout, HighlightBackground: highlight)
+                {
+                    Varied = IsVaried(face)
+                };
                 textRuns.Add(run);
 
 

@@ -36,7 +36,7 @@ namespace Iciclecreek.Terminal
 
         private Typeface CellFace(BufferCell cell, FontFamily? mapped)
         {
-            var face = ResolveCellFace(cell, mapped);
+            var face = CheckCoverage(ResolveCellFace(cell, mapped), cell);
             if (_fontOptions is null || face.FontFamily == FontFamily || cell.CodePoint <= 0
                 || Covers(face, cell.CodePoint))
                 return face;
@@ -44,7 +44,7 @@ namespace Iciclecreek.Terminal
             // Prefer the cell's own family over an unrelated platform fallback when
             // a mapped symbol family doesn't cover this character.
             if (mapped is not null && face.FontFamily == mapped)
-                face = ResolveCellFace(cell, null);
+                face = CheckCoverage(ResolveCellFace(cell, null), cell);
             if (face.FontFamily != FontFamily && !Covers(face, cell.CodePoint))
             {
                 var original = InFamily(face, FontFamily);
@@ -92,6 +92,8 @@ namespace Iciclecreek.Terminal
 
                 if (face is { AllowSynthetic: false })
                     requested = WithoutSimulation(requested);
+                if (options.VariationProvider is { } provider && face?.Variations is { IsDefaultOrEmpty: false } axes)
+                    requested = (_variableFonts ??= new VariableFontRenderer(provider)).Select(requested, axes);
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or System.IO.IOException)
             {
@@ -239,7 +241,8 @@ namespace Iciclecreek.Terminal
                 return true;
 
             // Adjacent characters in the same range may need different fallback families.
-            return (mapped is not null || _fontOptions.FaceFor(next.GetFontStyle(), next.GetFontWeight())?.Family is not null)
+            return (_variableFonts?.HasFaces == true || mapped is not null
+                    || _fontOptions.FaceFor(next.GetFontStyle(), next.GetFontWeight())?.Family is not null)
                 && CellFace(next, mapped) != face;
         }
     }
