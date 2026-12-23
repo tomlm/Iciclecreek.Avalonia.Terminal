@@ -696,8 +696,12 @@ public class ExitReportingTests
         The_wait_ends_with_the_session(view => view.DetachConnection());
 
     [AvaloniaTest]
-    public Task Waiting_for_a_late_reap_stops_when_the_connection_is_replaced() =>
-        The_wait_ends_with_the_session(view => view.AttachConnection(new ParkedUntilReleased(realExitCode: 0)));
+    public async Task Waiting_for_a_late_reap_stops_when_the_connection_is_replaced()
+    {
+        var replacement = new ParkedUntilReleased(realExitCode: 0);
+        try { await The_wait_ends_with_the_session(view => view.AttachConnection(replacement)); }
+        finally { replacement.Release(); }   // or its reader stays parked until the test process ends
+    }
 
     /// <summary>
     /// The interlock cannot end the wait here: installing the next connection, or none, resets it. So the
