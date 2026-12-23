@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
@@ -48,8 +49,11 @@ namespace Iciclecreek.Terminal
         /// <summary>A face and the features it is shaped with; "" for the shaper's defaults.</summary>
         private readonly record struct ProbeKey(GlyphTypeface Face, string Features);
 
+        /// <summary>Someone to tell, and the typeface they asked with: several can lead to one face.</summary>
+        private readonly record struct Waiter(Typeface Typeface, Action<bool[]?> WhenKnown);
+
         private static readonly ConcurrentDictionary<ProbeKey, bool[]?> _alphabets = new();
-        private static readonly ConcurrentDictionary<ProbeKey, List<Action<bool[]?>>> _waiters = new();
+        private static readonly ConcurrentDictionary<ProbeKey, List<Waiter>> _waiters = new();
 
         /// <summary>
         /// Test seam: replaces the real shaping probe, in one slice on the UI thread. Handed the
@@ -107,9 +111,9 @@ namespace Iciclecreek.Terminal
             // EVERY waiter is remembered, not just the one whose ask started the probe: two views
             // sharing a face both cache unshaped runs while the probe runs, so both must hear the
             // answer or the loser keeps displaying unligated text until its lines happen to
-            // change. Deduplicated by delegate equality, because a view asks once per run it
-            // builds and its callback is a stable instance -- see the caller.
-            var waiters = _waiters.GetOrAdd(key, _ => new List<Action<bool[]?>>());
+            // change. Deduplicated by typeface and delegate equality, because a view asks once per
+            // run it builds and its callback is a stable instance -- see the caller.
+            var waiters = _waiters.GetOrAdd(key, _ => new List<Waiter>());
             var startProbe = false;
             lock (waiters)
             {
@@ -119,12 +123,13 @@ namespace Iciclecreek.Terminal
                     return true;
 
                 startProbe = waiters.Count == 0;
-                if (!waiters.Contains(whenKnown))
-                    waiters.Add(whenKnown);
+                var waiter = new Waiter(typeface, whenKnown);
+                if (!waiters.Contains(waiter))
+                    waiters.Add(waiter);
             }
 
             if (startProbe)
-                PostSlice(new Scan(glyphTypeface, features?.Features), typeface, key, waiters);
+                PostSlice(new Scan(glyphTypeface, features?.Features), key, waiters);
 
             alphabet = null;
             return false;
@@ -133,19 +138,20 @@ namespace Iciclecreek.Terminal
         /// <summary>
         /// Queues the next slice of a probe. One slice per job, so input and rendering run between them.
         /// </summary>
-        private static void PostSlice(Scan scan, Typeface typeface, ProbeKey key, List<Action<bool[]?>> waiters)
+        private static void PostSlice(Scan scan, ProbeKey key, List<Waiter> waiters)
             => Dispatcher.UIThread.Post(() =>
             {
-                if (!StillServed(typeface, key.Face))
+                lock (waiters)
                 {
-                    // Nothing is cached, so a later ask that still reaches this face starts over.
-                    lock (waiters)
+                    // Any one of them will do: a font registered meanwhile can move one family to
+                    // another face while this one stays good for the rest.
+                    if (!waiters.Exists(w => StillServed(w.Typeface, key.Face)))
                     {
+                        // Nothing is cached, so a later ask that still reaches this face starts over.
                         _waiters.TryRemove(key, out _);
                         waiters.Clear();
+                        return;
                     }
-
-                    return;
                 }
 
                 bool[]? result;
@@ -155,7 +161,7 @@ namespace Iciclecreek.Terminal
                     result = scan.Answer;
                 else
                 {
-                    PostSlice(scan, typeface, key, waiters);
+                    PostSlice(scan, key, waiters);
                     return;
                 }
 
@@ -166,7 +172,7 @@ namespace Iciclecreek.Terminal
                     // sees it in its own locked re-check or made it into this snapshot.
                     _alphabets[key] = result;
                     _waiters.TryRemove(key, out _);
-                    toCall = waiters.ToArray();
+                    toCall = waiters.Select(w => w.WhenKnown).Distinct().ToArray();
                     waiters.Clear();
                 }
 

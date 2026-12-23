@@ -230,17 +230,54 @@ public class FontFeatureTests
         Assert.That(announced, Is.False, "the probe went on shaping with a disposed face");
     }
 
-    /// <summary>A stopped probe leaves nothing behind that keeps the font from being probed once it is back.</summary>
+    /// <summary>
+    /// The same request before and after: the stopped probe answered nothing, and the font that came back
+    /// is probed for itself.
+    /// </summary>
     [AvaloniaTest]
     public void A_font_registered_again_is_probed_afresh()
     {
+        var dlig = new LigatureProbe.ProbeFeatures(new[] { F("dlig") });
         var first = InterRegistered();
-        LigatureProbe.TryGetAlphabet(new Typeface(Inter), null, _ => { }, out _);
+        Assert.That(LigatureProbe.TryGetAlphabet(new Typeface(Inter), dlig, _ => { }, out _), Is.False);
         first.Dispose();
         Dispatcher.UIThread.RunJobs();
 
         using var second = InterRegistered();
-        Resolve(new Typeface(Inter), new LigatureProbe.ProbeFeatures(new[] { F("dlig") }));
+        bool[]? announced = null;
+        Assert.That(LigatureProbe.TryGetAlphabet(new Typeface(Inter), dlig, a => announced = a, out _), Is.False,
+            "nothing is known about the new face yet");
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.That(announced, Is.Not.Null);
+        Assert.That(announced!['!'], Is.True);
+    }
+
+    /// <summary>
+    /// Two families can lead to one face, and so share its probe. When a font arrives that the first
+    /// family prefers, the face is still good for the second, whose view is waiting to redraw.
+    /// </summary>
+    [AvaloniaTest]
+    public void A_probe_goes_on_while_any_family_waiting_on_it_still_leads_to_the_face()
+    {
+        using var inter = InterRegistered();
+        var chain = new Typeface(new FontFamily("fonts:Later#Roboto, fonts:Inter#Inter"));
+        var direct = new Typeface(Inter);
+        Assert.That(chain.GlyphTypeface, Is.SameAs(direct.GlyphTypeface), "sanity: one face, one probe");
+
+        var dlig = new LigatureProbe.ProbeFeatures(new[] { F("dlig") });
+        var told = false;
+        LigatureProbe.TryGetAlphabet(chain, dlig, _ => { }, out _);
+        LigatureProbe.TryGetAlphabet(direct, dlig, _ => told = true, out _);
+
+        var later = new global::Avalonia.Media.Fonts.EmbeddedFontCollection(new Uri("fonts:Later"),
+            new Uri("avares://Iciclecreek.Avalonia.Terminal.Tests/Fonts"));
+        FontManager.Current.AddFontCollection(later);
+        using var unregister = new Unregister(later.Key);
+        Assert.That(chain.GlyphTypeface, Is.Not.SameAs(direct.GlyphTypeface), "sanity: the chain has moved on");
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.That(told, Is.True);
     }
 
     // ---- merging with the ligature switch -------------------------------------------------------
