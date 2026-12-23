@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Fonts.Inter;
 using Avalonia.Headless.NUnit;
 using Avalonia.Media;
+using Avalonia.Threading;
 using NUnit.Framework;
 
 namespace Iciclecreek.Terminal.Tests;
@@ -141,8 +142,7 @@ public class FontFeatureTests
         alphabet['!'] = true;
         LigatureProbe.ProbeOverride = (_, features) =>
         {
-            lock (calls)
-                calls.Add(features is null ? "(defaults)" : string.Join(",", features));
+            calls.Add(features is null ? "(defaults)" : string.Join(",", features));
             return alphabet;
         };
 
@@ -162,10 +162,85 @@ public class FontFeatureTests
     /// <summary>Asks, and waits for the answer the callback announces. The override answers non-null, so it does.</summary>
     private static void Resolve(Typeface typeface, LigatureProbe.ProbeFeatures? features)
     {
-        using var known = new ManualResetEventSlim(false);
-        if (LigatureProbe.TryGetAlphabet(typeface, features, _ => known.Set(), out _))
+        var known = false;
+        if (LigatureProbe.TryGetAlphabet(typeface, features, _ => known = true, out _))
             return;
-        Assert.That(known.Wait(TimeSpan.FromSeconds(10)), Is.True, "the probe never answered");
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(known, Is.True, "the probe never answered");
+    }
+
+    // ---- the font going away under the probe ----------------------------------------------------
+
+    /// <summary>
+    /// Fonts are disposed on the UI thread, so a probe anywhere else could be shaping with one at that
+    /// moment. That fails inside HarfBuzz, where no catch can stop it from ending the process.
+    /// </summary>
+    [AvaloniaTest]
+    public void The_probe_runs_on_the_ui_thread()
+    {
+        using var inter = InterRegistered();
+        using var ran = new ManualResetEventSlim(false);
+        var onUiThread = false;
+        LigatureProbe.ProbeOverride = (_, _) =>
+        {
+            onUiThread = Dispatcher.UIThread.CheckAccess();
+            ran.Set();
+            return null;
+        };
+
+        LigatureProbe.TryGetAlphabet(new Typeface(Inter), null, _ => { }, out _);
+        Dispatcher.UIThread.RunJobs();
+
+        // Already set. Only a probe back on another thread needs the wait, to be caught there.
+        Assert.That(ran.Wait(TimeSpan.FromSeconds(10)), Is.True, "the probe never ran");
+        Assert.That(onUiThread, Is.True);
+    }
+
+    /// <summary>A headless test's teardown disposes its fonts, then runs the jobs still queued.</summary>
+    [AvaloniaTest]
+    public void A_probe_whose_font_is_disposed_before_it_starts_never_shapes()
+    {
+        var inter = InterRegistered();
+        var probed = false;
+        LigatureProbe.ProbeOverride = (_, _) => { probed = true; return null; };
+
+        LigatureProbe.TryGetAlphabet(new Typeface(Inter), null, _ => { }, out _);
+        inter.Dispose();
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.That(probed, Is.False, "the probe was handed a disposed face");
+    }
+
+    /// <summary>
+    /// The real probe, with the font disposed after its first slice: the disposal is queued behind that
+    /// slice and ahead of the next, at the same priority. <c>dlig</c> gives Inter an answer, so a probe
+    /// that carried on to the end would announce it, or take the process down.
+    /// </summary>
+    [AvaloniaTest]
+    public void A_probe_whose_font_is_disposed_midway_stops_without_an_answer()
+    {
+        var inter = InterRegistered();
+        var dlig = new LigatureProbe.ProbeFeatures(new[] { F("dlig") });
+        var announced = false;
+
+        Assert.That(LigatureProbe.TryGetAlphabet(new Typeface(Inter), dlig, _ => announced = true, out _), Is.False);
+        Dispatcher.UIThread.Post(inter.Dispose, DispatcherPriority.Background);
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.That(announced, Is.False, "the probe went on shaping with a disposed face");
+    }
+
+    /// <summary>A stopped probe leaves nothing behind that keeps the font from being probed once it is back.</summary>
+    [AvaloniaTest]
+    public void A_font_registered_again_is_probed_afresh()
+    {
+        var first = InterRegistered();
+        LigatureProbe.TryGetAlphabet(new Typeface(Inter), null, _ => { }, out _);
+        first.Dispose();
+        Dispatcher.UIThread.RunJobs();
+
+        using var second = InterRegistered();
+        Resolve(new Typeface(Inter), new LigatureProbe.ProbeFeatures(new[] { F("dlig") }));
     }
 
     // ---- merging with the ligature switch -------------------------------------------------------
@@ -274,7 +349,7 @@ public class FontFeatureTests
     /// End to end: <c>zero</c> on the view is handed to the probe, which names <c>0</c>, so the run takes
     /// the shaped path and is drawn with the feature -- the alternate glyph, not the cmap one. The probe's
     /// answer is fetched first, under the very features the view will ask with, so the frame is built with
-    /// it rather than racing the background probe.
+    /// it rather than before it.
     /// </summary>
     [AvaloniaTest]
     public void A_requested_feature_is_drawn()
@@ -286,10 +361,7 @@ public class FontFeatureTests
         var window = new Window { Width = 400, Height = 300, Content = view };
         try
         {
-            using var known = new ManualResetEventSlim(false);
-            var probe = TerminalView.BuildShapingSettings(view.Ligatures, view.FontFeatures).Probe;
-            if (!LigatureProbe.TryGetAlphabet(new Typeface(Inter), probe, _ => known.Set(), out _))
-                Assert.That(known.Wait(TimeSpan.FromSeconds(10)), Is.True, "the probe never answered");
+            Resolve(new Typeface(Inter), TerminalView.BuildShapingSettings(view.Ligatures, view.FontFeatures).Probe);
 
             window.Show();
             view.Terminal.Write("0");
@@ -359,10 +431,7 @@ public class FontFeatureTests
         var window = new Window { Width = 400, Height = 300, Content = view };
         try
         {
-            using var known = new ManualResetEventSlim(false);
-            var probe = TerminalView.BuildShapingSettings(view.Ligatures, view.FontFeatures).Probe;
-            if (!LigatureProbe.TryGetAlphabet(new Typeface(Inter), probe, _ => known.Set(), out _))
-                Assert.That(known.Wait(TimeSpan.FromSeconds(10)), Is.True, "the probe never answered");
+            Resolve(new Typeface(Inter), TerminalView.BuildShapingSettings(view.Ligatures, view.FontFeatures).Probe);
 
             window.Show();
             view.AttachConnection(new RecordingConnection());

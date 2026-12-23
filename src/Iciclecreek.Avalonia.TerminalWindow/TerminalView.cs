@@ -1081,8 +1081,8 @@ namespace Iciclecreek.Terminal
             if (shaping.ShapeEveryRun)
                 return true;
 
-            // The probe runs in the background on the first ask — never on this thread, which is
-            // mid-paint. Until it answers, runs build exactly as they would with ligatures off;
+            // The first ask queues the probe, which runs in slices between paints — never inside this
+            // one. Until it answers, runs build exactly as they would with ligatures off;
             // when a real alphabet lands, the cached runs are stale by definition, so drop them
             // and the next frame rebuilds with the answer. A null answer changes nothing and never
             // calls back.

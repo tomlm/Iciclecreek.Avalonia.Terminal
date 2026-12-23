@@ -1,8 +1,7 @@
-using System;
-using System.Threading;
 using Avalonia.Controls;
 using Avalonia.Headless.NUnit;
 using Avalonia.Media;
+using Avalonia.Threading;
 using NUnit.Framework;
 
 namespace Iciclecreek.Terminal.Tests;
@@ -63,23 +62,20 @@ public class LigatureTests
     /// exactly what a real font without ligatures looks like — so the probe must resolve to null,
     /// and the renderer then declines nothing and keeps the fast path everywhere. This is also the
     /// safety property: a face the probe cannot read must never slow the terminal down. The first
-    /// ask reports not-known (the probe runs in the background, never on the asking thread) and
-    /// later asks converge on the answer.
+    /// ask reports not-known (the probe runs in later dispatcher jobs, never inside the ask) and
+    /// asks after those jobs have run get the answer.
     /// </summary>
     [AvaloniaTest]
     public void A_face_without_ligatures_resolves_to_no_alphabet()
     {
         var typeface = new Typeface(TerminalView.DefaultFontFamily);
 
-        bool[]? alphabet = null;
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!LigatureProbe.TryGetAlphabet(typeface, _ => { }, out alphabet))
-        {
-            if (DateTime.UtcNow > deadline)
-                Assert.Fail("the probe never resolved");
-            Thread.Sleep(10);
-        }
+        LigatureProbe.ResetForTests();
+        Assert.That(LigatureProbe.TryGetAlphabet(typeface, _ => { }, out _), Is.False, "nothing is known at the first ask");
 
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.That(LigatureProbe.TryGetAlphabet(typeface, _ => { }, out var alphabet), Is.True, "the probe never resolved");
         Assert.That(alphabet, Is.Null);
     }
 
@@ -87,36 +83,35 @@ public class LigatureTests
     /// Every caller waiting on a probe hears the answer, not just the one whose ask started it.
     /// Two views sharing a face both cache unshaped runs while the probe runs; if only the winner
     /// were invalidated, the other would keep displaying unligated text until its lines happened
-    /// to change. The probe is held still with the test override so both registrations
-    /// deterministically land mid-flight.
+    /// to change. The probe cannot start until the dispatcher runs, so both registrations land
+    /// before its answer.
     /// </summary>
     [AvaloniaTest]
     public void Every_waiter_hears_the_alphabet_not_just_the_first()
     {
-        var gate = new ManualResetEventSlim(false);
         var alphabet = new bool['~' + 1];
         alphabet['-'] = alphabet['>'] = true;
 
-        LigatureProbe.ProbeOverride = (_, _) => { gate.Wait(TimeSpan.FromSeconds(10)); return alphabet; };
+        LigatureProbe.ProbeOverride = (_, _) => alphabet;
         LigatureProbe.ResetForTests();
         try
         {
             // Distinct faces per test run are not available headless, so distinct CALLBACKS carry
-            // the point: register two while the probe is held open.
+            // the point: register two before the probe answers.
             var typeface = new Typeface(new global::Avalonia.Media.FontFamily("every-waiter-test-face"));
 
-            var first = new ManualResetEventSlim(false);
-            var second = new ManualResetEventSlim(false);
+            var first = false;
+            var second = false;
 
-            Assert.That(LigatureProbe.TryGetAlphabet(typeface, _ => first.Set(), out _), Is.False,
+            Assert.That(LigatureProbe.TryGetAlphabet(typeface, _ => first = true, out _), Is.False,
                 "the first ask starts the probe and reports not-known");
-            Assert.That(LigatureProbe.TryGetAlphabet(typeface, _ => second.Set(), out _), Is.False,
+            Assert.That(LigatureProbe.TryGetAlphabet(typeface, _ => second = true, out _), Is.False,
                 "a second caller lands while the probe is in flight");
 
-            gate.Set();
+            Dispatcher.UIThread.RunJobs();
 
-            Assert.That(first.Wait(TimeSpan.FromSeconds(10)), Is.True, "the starter was told");
-            Assert.That(second.Wait(TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(first, Is.True, "the starter was told");
+            Assert.That(second, Is.True,
                 "the caller that did NOT start the probe was told too");
 
             Assert.That(LigatureProbe.TryGetAlphabet(typeface, _ => { }, out var resolved), Is.True);
@@ -125,7 +120,6 @@ public class LigatureTests
         finally
         {
             LigatureProbe.ProbeOverride = null;
-            gate.Set();
             LigatureProbe.ResetForTests();
         }
     }
