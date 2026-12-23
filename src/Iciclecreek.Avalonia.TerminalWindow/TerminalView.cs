@@ -243,7 +243,7 @@ namespace Iciclecreek.Terminal
         /// Settable only so a test need not wait it out.</summary>
         internal int ExitReapCeilingMs { get; set; } = 30_000;
 
-        /// <summary>Poll slice for that wait. Short enough to report promptly, long enough not to spin.</summary>
+        /// <summary>Pause between looks in that wait. Short enough to report promptly, long enough not to spin.</summary>
         private const int ExitReapPollMs = 100;
 
         /// <summary>How often to look at a child a read error left running, which can be for hours. See

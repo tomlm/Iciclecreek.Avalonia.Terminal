@@ -1316,7 +1316,7 @@ namespace Iciclecreek.Terminal
                 // Outside the gate: there is nothing left to read, and the reap and the report wait on
                 // things another reader has no business queueing behind.
                 if (endOfStream && lease.View is { } owner)
-                    await owner.OnReadLoopEndOfStreamAsync(connection);
+                    await owner.OnReadLoopEndOfStreamAsync(lease, connection);
             }
             catch (OperationCanceledException)
             {
@@ -1344,7 +1344,7 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>The read loop reached EOF on a connection this view still owns.</summary>
-        private async Task OnReadLoopEndOfStreamAsync(IPtyConnection connection)
+        private async Task OnReadLoopEndOfStreamAsync(ReaderLease lease, IPtyConnection connection)
         {
             // Process has exited — fallback in case OnPtyProcessExited didn't fire first.
             //
@@ -1379,7 +1379,7 @@ namespace Iciclecreek.Terminal
             // off, so the loop ends now and the host still hears about it.
             if (!reaped)
             {
-                ReapInBackground(connection);
+                _ = ReapInBackgroundAsync(lease, connection, ExitReapCeilingMs);
             }
 
             // TryClaimExit rather than a bare interlock: this loop may have been waiting on a read
@@ -1438,7 +1438,7 @@ namespace Iciclecreek.Terminal
                 return;
 
             // The child is still there, so this really is an I/O failure. This loop is ending, and a child
-            // that dies later must still be announced. Not through ReapInBackground, whose ceiling is for a
+            // that dies later must still be announced. Not through ReapInBackgroundAsync, whose ceiling is for a
             // child EOF says is dead: here it would report a running process as ended, and the interlock
             // that claimed would then lock out its real exit and code.
             await WriteMessageAsync(TerminalMessageEventArgs.ReadError(ex, sessionId));
@@ -1475,15 +1475,15 @@ namespace Iciclecreek.Terminal
 
                 if (exited)
                 {
-                    await ReportExitIfStillOwnedAsync(lease, connection).ConfigureAwait(false);
+                    await ReportExitIfStillOwnedAsync(lease, connection, reaped: true).ConfigureAwait(false);
                     return;
                 }
             }
         }
 
-        private static Task ReportExitIfStillOwnedAsync(ReaderLease lease, IPtyConnection connection)
+        private static Task ReportExitIfStillOwnedAsync(ReaderLease lease, IPtyConnection connection, bool reaped)
             => lease.View is { } view && view.TryClaimExit(connection, out var exitSessionId)
-                ? view.ReportClaimedExitAsync(connection, exitSessionId, reaped: true)
+                ? view.ReportClaimedExitAsync(connection, exitSessionId, reaped)
                 : Task.CompletedTask;
 
         /// <summary>
@@ -1620,33 +1620,35 @@ namespace Iciclecreek.Terminal
         /// unreadable" is honest, whereas 0 would read as success and silence reads as running.</para>
         /// <para>The connection may be disposed underneath this at any point (a relaunch, a close).
         /// That is not an error worth surfacing: it means the exit is moot.</para>
+        /// <para>Paced and ended like <see cref="WatchForExitAfterReadErrorAsync"/>: the pause is a timer
+        /// here rather than the timeout given to WaitForExit, which a connection may answer at once, and the
+        /// lease stops it when the session changes, which the interlock cannot, since
+        /// <see cref="InstallConnection"/> resets it.</para>
         /// </remarks>
-        private void ReapInBackground(IPtyConnection connection)
+        private static async Task ReapInBackgroundAsync(ReaderLease lease, IPtyConnection connection, int ceilingMs)
         {
-            _ = Task.Run(async () =>
+            var deadline = DateTime.UtcNow.AddMilliseconds(ceilingMs);
+            var reaped = false;
+
+            while (!reaped && DateTime.UtcNow < deadline)
             {
-                var deadline = DateTime.UtcNow.AddMilliseconds(ExitReapCeilingMs);
-                var reaped = false;
+                await Task.Delay(ExitReapPollMs).ConfigureAwait(false);
 
-                while (DateTime.UtcNow < deadline)
-                {
-                    if (Volatile.Read(ref _processExitHandled) != 0) return;   // someone else reported it
-                    try
-                    {
-                        if (connection.WaitForExit(ExitReapPollMs)) { reaped = true; break; }
-                    }
-                    catch
-                    {
-                        return;   // disposed / gone — nothing left to report about
-                    }
-                    await Task.Yield();
-                }
+                if (!AwaitsExit(lease))
+                    return;   // someone else reported it, or the view moved on
 
-                if (!TryClaimExit(connection, out var exitSessionId)) return;
+                try { reaped = connection.WaitForExit(0); }
+                catch { return; }   // disposed / gone — nothing left to report about
+            }
 
-                await ReportClaimedExitAsync(connection, exitSessionId, reaped);
-            });
+            await ReportExitIfStillOwnedAsync(lease, connection, reaped).ConfigureAwait(false);
         }
+
+        /// <summary>Whether the lease's session is still current and its exit still unreported.</summary>
+        /// <remarks>Its own method for the reason <see cref="Deliver"/> is: the caller's state machine
+        /// must not hold the view across its next wait.</remarks>
+        private static bool AwaitsExit(ReaderLease lease)
+            => lease.View is { } view && Volatile.Read(ref view._processExitHandled) == 0;
 
         private void OnPtyProcessExited(object? sender, PtyExitedEventArgs e)
         {

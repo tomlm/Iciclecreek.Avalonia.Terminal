@@ -640,6 +640,101 @@ public class ExitReportingTests
         window.Close();
     });
 
+    /// <summary>At EOF, with a child that never reaps, and a count of how often it was asked.</summary>
+    /// <param name="waits">Whether <see cref="WaitForExit"/> takes the time it is given, as a real one does,
+    /// or answers at once, as an implementation that only looks does.</param>
+    private sealed class NeverReaps(bool waits) : IPtyConnection
+    {
+        private int _waitCalls;
+
+        public int WaitCalls => Volatile.Read(ref _waitCalls);
+
+        public bool WaitForExit(int milliseconds)
+        {
+            Interlocked.Increment(ref _waitCalls);
+            if (waits) Thread.Sleep(milliseconds);
+            return false;
+        }
+
+        public int ExitCode => 0;
+        public Stream ReaderStream { get; } = new MemoryStream(Array.Empty<byte>());
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => -1;
+        public void Kill() { }
+        public void Resize(int columns, int rows) { }
+        public void Dispose() { }
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited { add { } remove { } }
+    }
+
+    /// <summary>
+    /// The background wait paces itself. A connection whose WaitForExit answers at once used to turn it into
+    /// a busy loop on a pool thread for the whole ceiling, and a few of those at once starved the pool.
+    /// </summary>
+    /// <remarks>Counts the polls that fit under the ceiling. A slow machine only makes that number smaller,
+    /// so the bound cannot fail for load.</remarks>
+    [AvaloniaTest]
+    public Task Waiting_for_a_late_reap_does_not_spin_when_WaitForExit_answers_at_once() => RunAsync(async () =>
+    {
+        var view = new TerminalView { Process = "", ExitReapCeilingMs = 1000 };
+        var window = Show(view);
+
+        var exits = 0;
+        view.ProcessExited += (_, _) => Interlocked.Increment(ref exits);
+
+        var connection = new NeverReaps(waits: false);
+        view.AttachConnection(connection);
+        await WaitUntil(() => Volatile.Read(ref exits) > 0, "the ceiling ended the wait");
+
+        // One from the read loop, then one per 100ms slice of the ceiling: about 11. Twice that is slack.
+        Assert.That(connection.WaitCalls, Is.InRange(2, 22), "the wait is polling without a pause");
+
+        window.Close();
+    });
+
+    [AvaloniaTest]
+    public Task Waiting_for_a_late_reap_stops_when_the_connection_is_detached() =>
+        The_wait_ends_with_the_session(view => view.DetachConnection());
+
+    [AvaloniaTest]
+    public async Task Waiting_for_a_late_reap_stops_when_the_connection_is_replaced()
+    {
+        var replacement = new ParkedUntilReleased(realExitCode: 0);
+        try { await The_wait_ends_with_the_session(view => view.AttachConnection(replacement)); }
+        finally { replacement.Release(); }   // or its reader stays parked until the test process ends
+    }
+
+    /// <summary>
+    /// The interlock cannot end the wait here: installing the next connection, or none, resets it. So the
+    /// wait went on polling a connection the view had let go of until the ceiling.
+    /// </summary>
+    /// <remarks>A second view that keeps its connection is the yardstick for "long enough to have been polled
+    /// again", so nothing here depends on how fast the machine is.</remarks>
+    private static Task The_wait_ends_with_the_session(Action<TerminalView> endSession) => RunAsync(async () =>
+    {
+        var view = new TerminalView { Process = "" };
+        var yardstickView = new TerminalView { Process = "" };
+        var window = Show(new StackPanel { Children = { view, yardstickView } });
+
+        var connection = new NeverReaps(waits: true);
+        var yardstick = new NeverReaps(waits: true);
+        view.AttachConnection(connection);
+        yardstickView.AttachConnection(yardstick);
+        await WaitUntil(() => connection.WaitCalls > 2 && yardstick.WaitCalls > 2,
+            "both are being waited on in the background");
+
+        endSession(view);
+        var atEnd = connection.WaitCalls;
+        var yardstickAtEnd = yardstick.WaitCalls;
+        await WaitUntil(() => yardstick.WaitCalls >= yardstickAtEnd + 6, "the other view polled on");
+
+        // One more is allowed: a poll already past its ownership check when the session ended.
+        Assert.That(connection.WaitCalls, Is.LessThanOrEqualTo(atEnd + 1),
+            "still polling a connection the view no longer has");
+
+        yardstickView.DetachConnection();
+        window.Close();
+    });
+
     // ── The relaunch race ───────────────────────────────────────────────────────────────────────
 
 
