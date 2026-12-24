@@ -345,6 +345,36 @@ public class ShellIntegrationSurfaceTests
         finally { window.Close(); }
     }
 
+    [AvaloniaTest]
+    [TestCase("#6")]
+    [TestCase("#3")]
+    [TestCase("#4")]
+    public void The_ime_cursor_rectangle_follows_the_width_of_the_row(string sequence)
+    {
+        var (view, window) = Realised();
+        try
+        {
+            view.GutterWidth = 12;
+            window.UpdateLayout();
+            var client = ImeClient(view);
+            view.Terminal.Write("\r\nabc");
+
+            // Three columns into the second row. Only the grid doubles, never the
+            // gutter, and each half of a double-height line still takes one row.
+            var width = view.CharWidth;
+            var height = view.CharHeight;
+            var ordinary = new Rect(12 + 3 * width, height, width, height);
+            Assert.That(client.CursorRectangle, Is.EqualTo(ordinary));
+
+            view.Terminal.Write(Esc + sequence);
+            Assert.That(client.CursorRectangle, Is.EqualTo(new Rect(12 + 6 * width, height, 2 * width, height)));
+
+            view.Terminal.Write(Esc + "#5");
+            Assert.That(client.CursorRectangle, Is.EqualTo(ordinary));
+        }
+        finally { window.Close(); }
+    }
+
     /// <summary>
     /// The third place the gutter offset is needed, after the pointer maths and the column count:
     /// the IME candidate window is positioned in the same space the render shifts the grid within.
