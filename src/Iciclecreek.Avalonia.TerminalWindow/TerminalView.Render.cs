@@ -340,6 +340,7 @@ namespace Iciclecreek.Terminal
             _sizedBlockDraws.Clear();
             _frontImageDraws.Clear();
             _rowDraws.Clear();
+            _pictureCrops.Clear();
             // The terminal's own background, painted once for the whole surface.
             //
             // Nothing else paints it. TerminalView is a plain Control, so Avalonia has no Background of its
@@ -537,6 +538,8 @@ namespace Iciclecreek.Terminal
                                                       Math.Max(0, statusBottom - statusTop), scale, edges));
                 }
 
+                MeasurePictureCrops(scale);
+
                 // Every row's backgrounds are down; now the text and pictures, in the same order.
                 // Two passes because a glyph can reach past its row -- a shortened row
                 // (CellHeightAdjustment) leaves the font taller than the row, and a narrowed cell
@@ -572,6 +575,7 @@ namespace Iciclecreek.Terminal
 
                 RenderCursor(context, viewportY, scale);
                 _rowDraws.Clear();
+                _pictureCrops.Clear();
 
                 // Render IME preedit (composition) text overlay
                 RenderPreeditText(context, viewportY, scale);
@@ -657,11 +661,79 @@ namespace Iciclecreek.Terminal
             }
         }
 
+        /// <summary>
+        /// Works out, for every placement on screen, the one rectangle of its picture that all of its
+        /// rows show and the device-pixel rectangle that goes to.
+        /// </summary>
+        /// <remarks>
+        /// <para>A placement may show a crop of its picture, and what lies outside the crop is not
+        /// part of what was asked for. Consolonia sends pictures in blocks of cells, transparent where
+        /// a cell has none, and places only the cells that have one. Mapping the WHOLE block onto the
+        /// grid snaps the block's edges and not the crop's: with cells 12.3 pixels wide an edge inside
+        /// the block lands up to a pixel off the cell it belongs to, and the clip then showed a line of
+        /// the transparent pixels next to it -- black, over the terminal's background.</para>
+        /// <para>Worked out over the whole frame, because every row of a placement has to be drawn
+        /// with the same mapping (see TryPlanImageBlit) and a row knows only its own slice.</para>
+        /// </remarks>
+        private void MeasurePictureCrops(double scale)
+        {
+            _pictureCrops.Clear();
+            foreach (var row in _rowDraws)
+            {
+                if (row.Runs is null || !row.Line.HasImages)
+                    continue;
+
+                foreach (var run in row.Runs)
+                {
+                    if (!run.IsImage || run.Placement is not { } placement ||
+                        !TryPlanImageBlit(run, row.StartYPos, row.RowHeight, _charWidth, _charHeight, scale,
+                                          out var source, out var destination, out var mapping))
+                        continue;
+
+                    var key = (placement.Serial, run.Image!, mapping);
+                    _pictureCrops[key] = _pictureCrops.TryGetValue(key, out var crop)
+                        ? (crop.Source.Union(source), crop.Destination.Union(destination))
+                        : (source, destination);
+                }
+            }
+
+            foreach (var (key, (source, destination)) in _pictureCrops)
+            {
+                var (left, width) = KeepSamplesInside(source.X, source.Width, key.Image.PixelWidth, destination.Width * scale);
+                var (top, height) = KeepSamplesInside(source.Y, source.Height, key.Image.PixelHeight, destination.Height * scale);
+                _pictureCrops[key] = (new Rect(left, top, width, height), destination);
+            }
+        }
+
+        /// <summary>
+        /// Narrows one axis of a crop so that linear filtering reads no pixel outside it.
+        /// </summary>
+        /// <remarks>
+        /// A picture drawn larger than it is samples its edge less than half a pixel inside the crop,
+        /// and the filter then mixes in the pixel beyond. The first and last device pixels are moved to
+        /// sample the middle of the crop's first and last pixels, and the rest are spread evenly
+        /// between. An edge that is the picture's own has nothing beyond it and stays put.
+        /// </remarks>
+        internal static (double Start, double Length) KeepSamplesInside(
+            double start, double length, int pictureLength, double devicePixels)
+        {
+            if (devicePixels <= length || devicePixels <= 1)
+                return (start, length);
+
+            var half = length / devicePixels / 2;
+            var first = start + (start > 0 ? Math.Min(0.5, length / 2) : half);
+            var last = start + length - (start + length < pictureLength ? Math.Min(0.5, length / 2) : half);
+
+            // Never empty: a crop one pixel wide samples that pixel's middle all the way across.
+            var step = Math.Max((last - first) / (devicePixels - 1), 1e-4);
+            return (first - step / 2, step * devicePixels);
+        }
+
         /// <summary>One Kitty placement's rows this frame: the picture, its mapping, and the rows it shows.</summary>
         private sealed class PictureGroup
         {
             public required XT.Graphics.TerminalImage Image;
-            public Rect Mapping;
+            public (Rect Source, Rect Destination) Crop;
             public int ZIndex;
             public int Serial;
             public readonly List<Rect> Clips = new();
@@ -725,7 +797,7 @@ namespace Iciclecreek.Terminal
                     continue;
 
                 if (!TryPlanImageBlit(run, draw.StartYPos, draw.RowHeight, _charWidth, _charHeight, scale,
-                                      out _, out var destination, out var mapping))
+                                      out var source, out var destination, out var mapping))
                     continue;
 
                 var key = (placement.Serial, run.Image!, mapping);
@@ -734,7 +806,7 @@ namespace Iciclecreek.Terminal
                     group = new PictureGroup
                     {
                         Image = run.Image!,
-                        Mapping = mapping,
+                        Crop = _pictureCrops.TryGetValue(key, out var crop) ? crop : (source, destination),
                         ZIndex = placement.ZIndex,
                         Serial = placement.Serial,
                     };
@@ -754,8 +826,8 @@ namespace Iciclecreek.Terminal
                 if (_pictures.Get(group.Image, frame) is not { } upload)
                     continue;
 
-                var source = new SKRect(0, 0, group.Image.PixelWidth, group.Image.PixelHeight);
-                var mapping = ToSK(group.Mapping);
+                var source = ToSK(group.Crop.Source);
+                var mapping = ToSK(group.Crop.Destination);
 
                 if (OneRectangle(group.Clips, out var union))
                 {
@@ -1492,8 +1564,11 @@ namespace Iciclecreek.Terminal
                 return;
 
             if (!TryPlanImageBlit(run, startYPos, rowHeight, _charWidth, _charHeight, scale,
-                                  out _, out var destination, out var unifiedDest))
+                                  out var source, out var destination, out var mapping))
                 return;
+
+            if (!_pictureCrops.TryGetValue((run.Placement!.Value.Serial, run.Image!, mapping), out var crop))
+                crop = (source, destination);
 
             var bitmap = GetOrCreateBitmap(run.Image!);
             if (bitmap is null)
@@ -1501,11 +1576,11 @@ namespace Iciclecreek.Terminal
 
             try
             {
-                // The whole picture's mapping, clipped to this row -- see TryPlanImageBlit. Nine
+                // The whole placement's mapping, clipped to this row -- see MeasurePictureCrops. Nine
                 // rows drawn this way sample identically to one draw, which is what keeps a
                 // fractional display scale from putting a hairline at every strip boundary.
                 using (context.PushClip(destination))
-                    context.DrawImage(bitmap, new Rect(0, 0, run.Image!.PixelWidth, run.Image.PixelHeight), unifiedDest);
+                    context.DrawImage(bitmap, crop.Source, crop.Destination);
             }
             catch (Exception ex) when (IndicatesNoRasterBackend(ex))
             {

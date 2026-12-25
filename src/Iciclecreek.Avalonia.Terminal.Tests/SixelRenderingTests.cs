@@ -1636,4 +1636,34 @@ public class SixelRenderingTests
         Assert.That(source, Is.EqualTo(new Rect(0, 3, 8, 3)));
         Assert.That(destination, Is.EqualTo(new Rect(0, 20, 40, 20)));
     }
+
+    // ---- a crop's own edges -----------------------------------------------------------------------
+
+    [TestCase(24, 24, 96, 25)]
+    [TestCase(24, 12, 96, 13)]
+    [TestCase(24, 1, 96, 5)]
+    public void An_enlarged_crop_samples_nothing_outside_itself(
+        double start, double length, int picture, double devicePixels)
+    {
+        var (from, span) = TerminalView.KeepSamplesInside(start, length, picture, devicePixels);
+        var step = span / devicePixels;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(step, Is.GreaterThan(0));
+            Assert.That(from + step / 2, Is.EqualTo(start + 0.5).Within(0.001), "the first device pixel");
+            Assert.That(from + span - step / 2, Is.EqualTo(start + length - 0.5).Within(0.001), "the last device pixel");
+        });
+    }
+
+    [Test]
+    public void A_whole_picture_and_a_shrunken_crop_keep_their_source()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(TerminalView.KeepSamplesInside(0, 96, 96, 100).Start, Is.EqualTo(0).Within(1e-9));
+            Assert.That(TerminalView.KeepSamplesInside(0, 96, 96, 100).Length, Is.EqualTo(96).Within(1e-9));
+            Assert.That(TerminalView.KeepSamplesInside(24, 24, 96, 23), Is.EqualTo((24.0, 24.0)));
+        });
+    }
 }
