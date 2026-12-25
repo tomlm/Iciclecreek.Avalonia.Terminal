@@ -508,6 +508,39 @@ public class KeyPreprocessorTests
         Assert.That(s.Sent, Is.EqualTo(before + press));
     }
 
+    [AvaloniaTest]
+    public void A_key_the_input_method_owns_is_left_to_it(
+        [Values] Protocol protocol, [Values] bool identityHook)
+    {
+        using var s = new Session(protocol);
+        if (identityHook)
+            s.View.KeyPreprocessor = key => key;
+
+        // As macOS sends it: the press is masked but keeps its symbol, the release is not masked.
+        Assert.That(Send(s.View, Key.ImeProcessed, "a", PhysicalKey.A).Handled, Is.False, "press");
+        Assert.That(Send(s.View, Key.ImeProcessed, "a", PhysicalKey.A).Handled, Is.False, "repeat");
+        Assert.That(s.A(up: true).Handled, Is.False, "release");
+        Assert.That(s.Sent, Is.Empty);
+
+        s.Text("漢");
+        Assert.That(s.Sent, Does.Contain(protocol == Protocol.Win32 ? "[231;0;28450;1;" : "漢"));
+
+        // The key is not left held: typed without the input method it goes to the program.
+        var before = s.Sent;
+        Assert.That(s.A().Handled, Is.True);
+        Assert.That(s.Sent.Length, Is.GreaterThan(before.Length));
+    }
+
+    [AvaloniaTest]
+    public void Input_method_keys_without_a_physical_key_do_not_hold_each_other()
+    {
+        using var s = new Session(Protocol.Legacy);
+        Send(s.View, Key.ImeProcessed, "a", PhysicalKey.None);
+        s.View.KeyPreprocessor = Remap;
+        Assert.That(Send(s.View, Key.ImeProcessed, "b", PhysicalKey.None).Handled, Is.True);
+        Assert.That(s.Sent, Is.EqualTo("z"));
+    }
+
     private static TerminalKey? Remap(TerminalKey key) =>
         key with { Key = Key.Z, KeySymbol = "z", KeyModifiers = KeyModifiers.None };
 
