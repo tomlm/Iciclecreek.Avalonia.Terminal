@@ -433,14 +433,18 @@ namespace Iciclecreek.Terminal
         /// </remarks>
         private volatile bool _imeFocused;
 
-        // When the last output-driven IME notification was queued, as a Stopwatch timestamp.
-        // Interlocked because the pty reader thread writes it and reads it.
+        // When the last output-driven IME notification was delivered, as a Stopwatch timestamp.
+        // Interlocked because the UI thread writes it and the pty reader thread reads it.
         private long _imeNotifiedAt;
 
-        // 1 while an IME notification is already queued on the dispatcher and has not run yet.
+        // 1 while an IME notification is queued on the dispatcher, or waiting out the interval on
+        // _imeNotifyTimer, and has not run yet.
         // Read and written from the pty reader thread and the UI thread, hence Interlocked; see
         // NotifyInputMethodCoalesced for why one notification in flight is enough.
         private int _imeNotifyQueued;
+
+        // Delivers a notification held back by ImeNotifyInterval. UI thread only.
+        private DispatcherTimer _imeNotifyTimer;
 
         // The same latch for the animation-clock sync, which ConsumeOutputChunk posts on the same
         // once-per-chunk footing.
@@ -2031,6 +2035,10 @@ namespace Iciclecreek.Terminal
             };
             _animationTimer.Tick += OnAnimationTick;
 
+            // At Default priority, so a flood of output cannot starve it.
+            _imeNotifyTimer = new DispatcherTimer(DispatcherPriority.Default);
+            _imeNotifyTimer.Tick += (_, _) => DeliverInputMethodNotification();
+
             // Initialize IME client
             _inputMethodClient = new TerminalInputMethodClient(this);
 
@@ -3176,6 +3184,7 @@ namespace Iciclecreek.Terminal
             // and advance animations on an emulator that is about to be disposed underneath them.
             _cursorBlinkTimer?.Stop();
             _animationTimer?.Stop();
+            _imeNotifyTimer?.Stop();
 
             _atomicUpdate = false;
 
