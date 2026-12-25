@@ -198,7 +198,7 @@ public class RenderCostTests
         // happens against text the buffer no longer holds.
         //
         // Past the rate limit before the second chunk, because that is the guarantee under test: a
-        // later chunk queues another notification. That it does NOT queue one straight away is a
+        // later chunk queues another notification. That it is not DELIVERED straight away is a
         // different guarantee, pinned below.
         var (view, window) = Realised();
         try
@@ -225,8 +225,8 @@ public class RenderCostTests
     /// </summary>
     /// <remarks>
     /// Asserted rather than assumed. Every test below asserts a notification was or was not
-    /// QUEUED, and an unfocused view queues nothing at all -- so without focus the negative tests
-    /// pass while testing nothing, which is exactly how this fixture briefly behaved.
+    /// queued or delivered, and an unfocused view queues nothing at all -- so without focus the
+    /// negative tests pass while testing nothing, which is exactly how this fixture briefly behaved.
     /// </remarks>
     private static void FocusForIme(TerminalView view)
     {
