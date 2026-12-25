@@ -5239,10 +5239,13 @@ namespace Iciclecreek.Terminal
                         // without it the composition window sits GutterWidth px to the left of the
                         // caret it is meant to be under, for the whole session. Clamped the way
                         // PointerColumn and ArrangeOverride clamp it.
-                        double posX = cursorX * _view._charWidth + Math.Max(0, _view.GutterWidth);
+                        // DECDWL and both halves of DECDHL double the advance and the
+                        // cell itself, just as they do for the preedit text.
+                        double cellWidth = _view._charWidth * _view.RowCellScale(absoluteCursorY);
+                        double posX = cursorX * cellWidth + Math.Max(0, _view.GutterWidth);
                         double posY = screenY * _view._charHeight;
 
-                        return new Rect(posX, posY, _view._charWidth, _view._charHeight);
+                        return new Rect(posX, posY, cellWidth, _view._charHeight);
                     }
                     catch
                     {
