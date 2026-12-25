@@ -412,4 +412,25 @@ public class RenderingRegressionTests
                 Assert.That(before.GetPixel(1, 1), Is.EqualTo(cell));
         }
     });
+
+    [AvaloniaTest]
+    public void A_sixel_meets_the_cells_beside_it_without_a_line() => Hosted(view =>
+    {
+        var enter = typeof(AvaloniaLocator).GetMethod("EnterScope",
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        using var scope = (IDisposable)enter!.Invoke(null, null)!;
+        SkiaPlatform.Initialize();
+        view.Background = Brushes.Black;
+        view.Terminal.Options.CellWidthPixels = 2;
+        view.Terminal.Options.CellHeightPixels = 3;
+
+        // Blue cells either side of a gap, and a blue Sixel two cells wide in the gap.
+        const string blue = "\x1b[48;2;0;0;255m";
+        view.Terminal.Write($"{blue}   {Reset}\x1b[6G{blue}   {Reset}\x1b[4G\x1bP0;1;0q#0;2;0;0;100#0!4~\x1b\\");
+        Assert.That(view.Terminal.Buffer.GetLine(0)!.Sixel!.HasPixelsAt(3), Is.True);
+
+        using var frame = Paint(view);
+        for (int x = 1; x < (int)(8 * view.CharWidth) - 1; x++)
+            Assert.That(frame.GetPixel(x, 8), Is.EqualTo(SKColors.Blue), $"x={x}, cell width {view.CharWidth}");
+    });
 }

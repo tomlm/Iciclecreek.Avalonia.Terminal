@@ -785,11 +785,8 @@ namespace Iciclecreek.Terminal
                     if (_pictures.GetStrip(strip, frame) is not { } upload)
                         continue;
 
-                    var right = Snap(run.CellCount * _charWidth, scale);
-                    draws.Add(new Skia.PictureDraw(upload.AddRef(),
-                        new SKRect(0, 0, run.CellCount * strip.CellWidth, strip.CellHeight),
-                        new SKRect(0, (float)draw.StartYPos, (float)right, (float)(draw.StartYPos + draw.RowHeight)),
-                        null));
+                    foreach (var (from, to) in PlanStripBlits(strip, run.CellCount, draw.StartYPos, draw.RowHeight, _charWidth, scale))
+                        draws.Add(new Skia.PictureDraw(upload.AddRef(), ToSK(from), ToSK(to), null));
                     continue;
                 }
 
@@ -879,9 +876,45 @@ namespace Iciclecreek.Terminal
             new((float)rect.X, (float)rect.Y, (float)rect.Right, (float)rect.Bottom);
 
         /// <summary>
-        /// Draws a line's Sixel pixels: one bitmap across the row, the strip's cells mapped onto the
-        /// grid's. A strip painted at another cell size -- before a font change -- is stretched onto
-        /// the current one, as a picture is.
+        /// Splits a line's Sixel strip into its stretches of painted cells, each mapped onto exactly
+        /// the device pixels of the cells it covers.
+        /// </summary>
+        /// <remarks>
+        /// The cells between are transparent. Mapping the strip as one piece snaps only its two ends,
+        /// so a picture's edge inside it lands up to a pixel off its cell and is filtered with the
+        /// transparent pixels beyond: a line of the terminal's background down the picture's side.
+        /// </remarks>
+        internal static List<(Rect Source, Rect Destination)> PlanStripBlits(
+            XT.Graphics.SixelStrip strip, int columns, double startYPos, double rowHeight, double charWidth, double scale)
+        {
+            var blits = new List<(Rect Source, Rect Destination)>();
+            for (var column = 0; column < columns; column++)
+            {
+                if (!strip.HasPixelsAt(column))
+                    continue;
+
+                var first = column;
+                while (column < columns && strip.HasPixelsAt(column))
+                    column++;
+
+                var left = Snap(first * charWidth, scale);
+                var width = Snap(column * charWidth, scale) - left;
+                if (width <= 0)
+                    continue;
+
+                var (sourceLeft, sourceWidth) = KeepSamplesInside(
+                    first * strip.CellWidth, (column - first) * strip.CellWidth, strip.PixelWidth, width * scale);
+                blits.Add((new Rect(sourceLeft, 0, sourceWidth, strip.CellHeight),
+                           new Rect(left, startYPos, width, rowHeight)));
+            }
+
+            return blits;
+        }
+
+        /// <summary>
+        /// Draws a line's Sixel pixels: one bitmap for the row, its painted cells mapped onto the
+        /// grid's -- see <see cref="PlanStripBlits"/>. A strip painted at another cell size -- before a
+        /// font change -- is stretched onto the current one, as a picture is.
         /// </summary>
         private void DrawStripRun(DrawingContext context, CachedTextRun run,
                                   double startYPos, double rowHeight, double scale)
@@ -894,13 +927,10 @@ namespace Iciclecreek.Terminal
             if (bitmap is null)
                 return;
 
-            var right = Snap(run.CellCount * _charWidth, scale);
-            var source = new Rect(0, 0, run.CellCount * strip.CellWidth, strip.CellHeight);
-            var destination = new Rect(0, startYPos, right, rowHeight);
-
             try
             {
-                context.DrawImage(bitmap, source, destination);
+                foreach (var (source, destination) in PlanStripBlits(strip, run.CellCount, startYPos, rowHeight, _charWidth, scale))
+                    context.DrawImage(bitmap, source, destination);
             }
             catch (Exception ex) when (IndicatesNoRasterBackend(ex))
             {
