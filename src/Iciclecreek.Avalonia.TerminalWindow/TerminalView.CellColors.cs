@@ -72,10 +72,11 @@ public partial class TerminalView
     private CellHighlight SearchColors(int matchId) =>
         matchId == _currentMatchId ? _cellColors.SearchCurrent : _cellColors.Search;
 
+    // The selected columns of an absolute row, widened to whole glyphs.
     private bool SelectedColumns(int row, int cols, BufferLine? line, out int left, out int right)
     {
         left = right = 0;
-        if (_cellColors.Selection == default || !_terminal.Selection.TryGetSelection(out var range)
+        if (!_terminal.Selection.TryGetSelection(out var range)
             || !range.TryGetRowSpan(row, cols, out left, out right))
             return false;
 
@@ -99,7 +100,8 @@ public partial class TerminalView
         int row = _colorViewport + screenY;
         int cols = Math.Min(_terminal.Cols, line.Length);
         var hits = _search is null ? default : _search.HitsOnRow(row);
-        bool selected = SelectedColumns(row, cols, line, out int left, out int right);
+        int left = 0, right = 0;
+        bool selected = _cellColors.Selection != default && SelectedColumns(row, cols, line, out left, out right);
         if (!selected && hits.IsEmpty)
             return null;
 
