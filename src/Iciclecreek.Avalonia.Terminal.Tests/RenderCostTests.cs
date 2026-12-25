@@ -1,6 +1,8 @@
 using Avalonia.Controls;
 using Avalonia.Headless.NUnit;
 using Avalonia.Media;
+using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Threading;
 using NUnit.Framework;
 
@@ -248,11 +250,23 @@ public class RenderCostTests
         // often they are queued. A full-screen application redrawing fifty times a second retires
         // one per drain and so still reaches IMM32 tens of times a second, which is what wedged the
         // window. Draining between chunks is what makes this test see the rate and not the latch.
+        //
+        // Counted as DELIVERIES. A chunk inside the interval does leave one pending, so that the
+        // last output of a burst is not lost; pending costs nothing, and reaching IMM32 does.
         var (view, window) = Realised();
         try
         {
             FocusForIme(view);
 
+            var args = new TextInputMethodClientRequestedEventArgs
+            {
+                RoutedEvent = InputElement.TextInputMethodClientRequestedEvent,
+            };
+            view.RaiseEvent(args);
+            var delivered = 0;
+            args.Client!.CursorRectangleChanged += (_, _) => delivered++;
+
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             FeedChunk(view, "first\r\n");
 
             // The first one must actually queue, or the loop below proves nothing.
@@ -266,9 +280,9 @@ public class RenderCostTests
                 FeedChunk(view, $"burst {i}\r\n");
                 Dispatcher.UIThread.RunJobs();
 
-                Assert.That(Field<int>(view, "_imeNotifyQueued"), Is.EqualTo(0),
-                    $"chunk {i} queued an IME notification inside the rate limit; coalescing bounds "
-                    + "the queue depth, not the rate, and the rate is what reaches IMM32");
+                Assert.That(delivered, Is.InRange(1, 1 + (int)(clock.Elapsed / ImeInterval)),
+                    $"chunk {i} notified the IME inside the rate limit; coalescing bounds the queue "
+                    + "depth, not the rate, and the rate is what reaches IMM32");
             }
         }
         finally { window.Close(); }

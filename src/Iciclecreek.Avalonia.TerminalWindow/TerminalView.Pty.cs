@@ -942,7 +942,8 @@ namespace Iciclecreek.Terminal
 
         /// <summary>
         /// Tells the IME its cursor rectangle and surrounding text have moved, at most once per
-        /// dispatcher drain no matter how many chunks asked.
+        /// <see cref="ImeNotifyInterval"/> no matter how many chunks asked, and always once after the
+        /// last of them.
         /// </summary>
         /// <remarks>
         /// <para>Both notifications say "what you cached is stale, come and re-read it" — they carry
@@ -984,28 +985,46 @@ namespace Iciclecreek.Terminal
             if (!_imeFocused)
                 return;
 
-            long now = Stopwatch.GetTimestamp();
-            long last = Interlocked.Read(ref _imeNotifiedAt);
-
-            if (last != 0 && Stopwatch.GetElapsedTime(last, now) < ImeNotifyInterval)
-                return;
-
             if (Interlocked.CompareExchange(ref _imeNotifyQueued, 1, 0) != 0)
                 return;
 
-            Interlocked.Exchange(ref _imeNotifiedAt, now);
+            // Too soon after the last one, it is delayed rather than dropped: this may be the last
+            // chunk for a long time, and the IME would keep the cursor position from before it.
+            long last = Interlocked.Read(ref _imeNotifiedAt);
+            var wait = last == 0 ? TimeSpan.Zero : ImeNotifyInterval - Stopwatch.GetElapsedTime(last);
+            if (wait <= TimeSpan.Zero)
+            {
+                Dispatcher.UIThread.Post(DeliverInputMethodNotification);
+                return;
+            }
 
             Dispatcher.UIThread.Post(() =>
             {
-                Interlocked.Exchange(ref _imeNotifyQueued, 0);
-
-                _inputMethodClient?.NotifyCursorRectangleChanged();
-
-                // And the TEXT around it, which the client advertises support for and was
-                // never told about. An IME asks once, caches, and waits to be told -- so it
-                // was composing against whatever the line held the first time it looked.
-                _inputMethodClient?.NotifySurroundingTextChanged();
+                if (_disposed)
+                    return;
+                _imeNotifyTimer.Interval = wait;
+                _imeNotifyTimer.Start();
             });
+        }
+
+        private void DeliverInputMethodNotification()
+        {
+            _imeNotifyTimer.Stop();
+
+            // The time first: a chunk that finds the latch clear must also find the interval begun.
+            Interlocked.Exchange(ref _imeNotifiedAt, Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref _imeNotifyQueued, 0);
+
+            // Focus can have gone while this waited, and focus coming back makes the IME ask afresh.
+            if (_disposed || !_imeFocused)
+                return;
+
+            _inputMethodClient?.NotifyCursorRectangleChanged();
+
+            // And the TEXT around it, which the client advertises support for and was
+            // never told about. An IME asks once, caches, and waits to be told -- so it
+            // was composing against whatever the line held the first time it looked.
+            _inputMethodClient?.NotifySurroundingTextChanged();
         }
 
         /// <summary>
