@@ -39,7 +39,8 @@ public partial class TerminalView
     /// <summary>
     /// Optionally transform focused key events before terminal shortcuts and encoding.
     /// Return the key unchanged for normal handling or null on press to leave the stroke
-    /// unhandled for native text input. Committed text never passes through this callback.
+    /// unhandled for native text input. Key.ImeProcessed returned unchanged is left to native
+    /// input too. Committed text never passes through this callback.
     /// </summary>
     /// <remarks>
     /// The press decides who owns repeats and release. Replacing the callback while a key
@@ -55,7 +56,7 @@ public partial class TerminalView
         set => SetValue(KeyPreprocessorProperty, value);
     }
 
-    private readonly record struct Stroke(Func<TerminalKey, TerminalKey?> Handler, TerminalKey? Press);
+    private readonly record struct Stroke(Func<TerminalKey, TerminalKey?>? Handler, TerminalKey? Press);
     private Dictionary<(PhysicalKey, Key), Stroke>? _strokes;
     // A host may install a preprocessor between an ordinary legacy press and its repeats.
     private readonly HashSet<(PhysicalKey, Key)> _unprocessedKeys = new();
@@ -103,7 +104,7 @@ public partial class TerminalView
         {
             if (input.IsKeyUp || (IsKeyboardLocked && !IsReadOnly))
                 return true;
-            if (handler == null)
+            if (handler == null && input.Key != Key.ImeProcessed)
             {
                 _unprocessedKeys.Add(id);
                 return true;
@@ -129,12 +130,22 @@ public partial class TerminalView
                 return false;
         }
 
-        // Kitty names a printable key by its symbol. Keep the press identity even
-        // when the release supplies the original symbol or changes modifiers.
         if (!held)
-            (_strokes ??= new())[id] = new Stroke(handler!, result);
+        {
+            // The input method owns this key, but macOS leaves its symbol on the event. Encoding
+            // that symbol would claim the key before the input method ever sees it.
+            if (result?.Key == Key.ImeProcessed)
+                result = null;
+
+            // The release names the real key, so only a physical key can pair it with this press.
+            // Without one, every key of a composition would look like the same held key.
+            if (result != null || input.Key != Key.ImeProcessed || input.PhysicalKey != PhysicalKey.None)
+                (_strokes ??= new())[id] = new Stroke(handler, result);
+        }
         else if (stroke.Press is { } press)
         {
+            // Kitty names a printable key by its symbol. Keep the press identity even
+            // when the release supplies the original symbol or changes modifiers.
             // A null release cannot defer a key already sent. Use the physical
             // release modifiers in that case, even if the press added a modifier.
             var modifiers = result?.KeyModifiers ?? (input.IsKeyUp ? input.KeyModifiers : press.KeyModifiers);
