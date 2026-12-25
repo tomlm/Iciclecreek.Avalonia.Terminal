@@ -161,6 +161,27 @@ public class CellColorTests
     });
 
     [AvaloniaTest]
+    [TestCase(0, 0, 0, 1)]
+    [TestCase(1, 1, 1, 2)]
+    [TestCase(2, 2, 1, 2)]
+    [TestCase(0, 1, 0, 3)]
+    [TestCase(2, 3, 1, 3)]
+    public void The_default_selection_overlay_covers_whole_wide_glyphs(int from, int to, int left, int width) => WithView(view =>
+    {
+        view.SelectionBrush = Brushes.Lime;
+        view.Terminal.Write("A界B");
+        var selection = view.Terminal.Selection;
+        selection.StartSelection(from, 0);
+        selection.UpdateSelection(to, 0);
+        selection.EndSelection();
+
+        var fill = Record(view).OfType<GeometryDrawing>().Single(d =>
+            d.Brush is ISolidColorBrush b && b.Color == Colors.Lime);
+        Assert.That(fill.Geometry!.Bounds.X, Is.EqualTo(left * view.CharWidth).Within(1));
+        Assert.That(fill.Geometry.Bounds.Width, Is.EqualTo(width * view.CharWidth).Within(1));
+    });
+
+    [AvaloniaTest]
     public void Translucent_cells_replace_the_surface_once_even_on_cached_rows() => WithView(view =>
     {
         view.Background = new SolidColorBrush(Color.FromArgb(128, 0, 0, 255), .5);

@@ -2707,47 +2707,15 @@ namespace Iciclecreek.Terminal
             if (!_terminal.Selection.HasSelection)
                 return;
 
-            int viewportLines = _terminal.Rows;
-
-            // The selection API takes a row relative to the LIVE scroll position -- it adds YDisp
-            // itself -- while the frame around this was composed against the viewportY the caller
-            // snapshotted. Output arriving mid-frame moves YDisp, and the highlight was then drawn
-            // over rows the text underneath it no longer occupied: a band of selection sitting one or
-            // two lines away from the selected words.
-            //
-            // Shifting by the difference asks about the snapshot's rows in the API's own terms.
-            int toLiveRows = viewportY - _terminal.Buffer.YDisp;
-
-            for (int screenY = 0; screenY < viewportLines; screenY++)
+            // By absolute row, from the viewport this frame was composed against. Output arriving
+            // mid-frame moves the live scroll position, and rows taken from that drew the highlight
+            // a line or two away from the selected words.
+            for (int screenY = 0; screenY < _terminal.Rows; screenY++)
             {
-                // Find cells that are selected in this row
-                int? selectionStartX = null;
-                int? selectionEndX = null;
-
-                for (int x = 0; x < _terminal.Cols; x++)
-                {
-                    if (_terminal.Selection.IsCellSelected(x, screenY + toLiveRows))
-                    {
-                        if (!selectionStartX.HasValue)
-                            selectionStartX = x;
-                        selectionEndX = x;
-                    }
-                    else if (selectionStartX.HasValue)
-                    {
-                        // End of a selection run - draw it
-                        DrawSelectionRect(context, selectionStartX.Value, selectionEndX!.Value + 1, screenY, scale,
-                                          RowCellScale(viewportY + screenY));
-                        selectionStartX = null;
-                        selectionEndX = null;
-                    }
-                }
-
-                // Draw remaining selection at end of row
-                if (selectionStartX.HasValue)
-                {
-                    DrawSelectionRect(context, selectionStartX.Value, selectionEndX!.Value + 1, screenY, scale,
-                                      RowCellScale(viewportY + screenY));
-                }
+                int row = viewportY + screenY;
+                var line = DrawnRowAt(screenY).Line ?? LiveLineAt(_terminal.Buffer, row);
+                if (SelectedColumns(row, _terminal.Cols, line, out int left, out int right))
+                    DrawSelectionRect(context, left, right + 1, screenY, scale, RowCellScale(row));
             }
         }
 
