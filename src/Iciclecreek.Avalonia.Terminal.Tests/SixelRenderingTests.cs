@@ -1666,4 +1666,29 @@ public class SixelRenderingTests
             Assert.That(TerminalView.KeepSamplesInside(24, 24, 96, 23), Is.EqualTo((24.0, 24.0)));
         });
     }
+
+    [AvaloniaTest]
+    public void Each_painted_stretch_of_a_strip_lands_on_its_own_cells()
+    {
+        var (view, window) = Realised();
+        try
+        {
+            view.Terminal.Write(Esc + "[2G");
+            PlaceImage(view);
+            view.Terminal.Write(Esc + "[1;6H");
+            PlaceImage(view);
+
+            var strip = StripRuns(view, 0).Single().Strip!;
+            var blits = TerminalView.PlanStripBlits(strip, strip.PaintedColumns, 0, 25, 12.3, 1);
+
+            Assert.That(blits.Select(b => b.Destination),
+                Is.EqualTo(new[] { new Rect(12, 0, 25, 25), new Rect(62, 0, 24, 25) }));
+            foreach (var (blit, column) in blits.Zip(new[] { 1, 5 }))
+            {
+                var firstSample = blit.Source.X + blit.Source.Width / blit.Destination.Width / 2;
+                Assert.That(firstSample, Is.EqualTo(column * CellPixelWidth + 0.5).Within(0.001));
+            }
+        }
+        finally { window.Close(); }
+    }
 }
