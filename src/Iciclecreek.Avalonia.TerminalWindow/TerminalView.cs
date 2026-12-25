@@ -4694,6 +4694,12 @@ namespace Iciclecreek.Terminal
         private readonly List<RowDraw> _rowDraws = new();
 
         /// <summary>
+        /// The part of its picture each placement shows this frame, and where that part goes -- see
+        /// <c>MeasurePictureCrops</c>.
+        /// </summary>
+        private readonly Dictionary<(int Serial, XT.Graphics.TerminalImage Image, Rect Mapping), (Rect Source, Rect Destination)> _pictureCrops = new();
+
+        /// <summary>
         /// Reads one row into runs. Reads ONLY -- see <see cref="CollectLineRuns"/> for why nothing here
         /// may paint or publish.
         /// </summary>
