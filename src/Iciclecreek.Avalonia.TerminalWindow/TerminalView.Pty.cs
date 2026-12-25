@@ -1002,7 +1002,9 @@ namespace Iciclecreek.Terminal
             {
                 if (_disposed)
                     return;
-                _imeNotifyTimer.Interval = wait;
+                // Avalonia cuts both the clock and the interval to whole milliseconds, which would
+                // end the wait up to 2 ms early.
+                _imeNotifyTimer.Interval = TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds) + 1);
                 _imeNotifyTimer.Start();
             });
         }

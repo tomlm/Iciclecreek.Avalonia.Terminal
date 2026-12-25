@@ -47,6 +47,7 @@ public class InputMethodNotificationTests
             client.CursorRectangleChanged += (_, _) => told.Add(client.CursorRectangle);
             client.SurroundingTextChanged += (_, _) => texts++;
 
+            var clock = Stopwatch.StartNew();
             connection.Push("a");
             Assert.That(PumpUntil(() => told.Count == 1), Is.True, "the first chunk");
 
@@ -62,7 +63,9 @@ public class InputMethodNotificationTests
             Assert.That(PumpUntil(() => told[^1] == client.CursorRectangle), Is.True,
                 "the input method was left with the cursor position from before the last output");
             Assert.That(told[0], Is.Not.EqualTo(told[^1]));
-            Assert.That(told.Count, Is.LessThan(chunks), "still rate limited");
+            // Bounded by time, not by the chunk count, which a slow machine could reach legitimately.
+            var interval = TimeSpan.FromMilliseconds(100);
+            Assert.That(told.Count, Is.AtMost(1 + (int)(clock.Elapsed / interval)), "still rate limited");
             Assert.That(texts, Is.EqualTo(told.Count));
         }
         finally
