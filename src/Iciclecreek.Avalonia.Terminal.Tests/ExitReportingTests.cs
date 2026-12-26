@@ -259,7 +259,12 @@ public class ExitReportingTests
         var window = Show(view);
 
         var exits = 0;
-        view.ProcessExited += (_, _) => Interlocked.Increment(ref exits);
+        var code = -1;
+        view.ProcessExited += (_, e) =>
+        {
+            Volatile.Write(ref code, e.ExitCode);
+            Interlocked.Increment(ref exits);
+        };
 
         var connection = new ReadFailureConnection();
         view.AttachConnection(connection);
@@ -274,6 +279,7 @@ public class ExitReportingTests
         Assert.Multiple(() =>
         {
             Assert.That(Volatile.Read(ref exits), Is.EqualTo(1));
+            Assert.That(Volatile.Read(ref code), Is.EqualTo(5), "the pty layer's own code reaches the host");
             Assert.That(BufferText(view), Does.Not.Contain("Error reading from process"));
         });
 
@@ -591,9 +597,8 @@ public class ExitReportingTests
 
         // …and the interlock is still free, which is what leaves the authoritative event able to
         // speak. IsLive is exactly that flag (_ptyConnection != null && _processExitHandled == 0),
-        // so it is the observable form of "nothing has claimed the exit yet" — asserted through the
-        // public surface rather than by synthesising a PtyExitedEventArgs, whose constructor the
-        // PTY library does not expose.
+        // so it is the observable form of "nothing has claimed the exit yet", asserted through the
+        // view's public surface.
         Assert.That(view.IsLive, Is.True, "a failed reap must not claim the exit and lock the real event out");
 
         window.Close();

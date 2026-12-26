@@ -226,14 +226,13 @@ internal sealed class ReadFailureConnection : IPtyConnection
     }
 
     /// <summary>
-    /// Raises the pty layer's own exit event, for the tests where it gets there first. The library does
-    /// not expose the args' constructor, so they carry the default code; these tests count reports.
+    /// Raises the pty layer's own exit event, with <paramref name="exitCode"/>, for the tests where it gets
+    /// there first.
     /// </summary>
     public void RaiseProcessExited(int exitCode)
     {
         ChildExits(exitCode);
-        var args = (PtyExitedEventArgs)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(PtyExitedEventArgs));
-        ProcessExited?.Invoke(this, args);
+        ProcessExited?.Invoke(this, new PtyExitedEventArgs(exitCode));
     }
 
     /// <summary>Blocks until somebody has asked whether the child is gone, or the timeout passes.</summary>
