@@ -28,7 +28,7 @@ public class GraphemeRunTests
     {
         terminal = new XTerm.Terminal(new TerminalOptions());
         terminal.Write(text);
-        return terminal.Buffer.Lines[0];
+        return terminal.Buffer.Lines[0]!;
     }
 
     /// <summary>

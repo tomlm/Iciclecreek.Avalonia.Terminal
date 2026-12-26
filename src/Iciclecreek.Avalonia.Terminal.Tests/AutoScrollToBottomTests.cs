@@ -165,7 +165,7 @@ public class AutoScrollToBottomTests
 
         view.ViewportY = view.MaxScrollback - 12;      // park 12 lines up
         var parked = view.ViewportY;
-        var topRowBefore = terminal.Buffer.Lines[parked].TranslateToString(trimRight: true);
+        var topRowBefore = terminal.Buffer.Lines[parked]!.TranslateToString(trimRight: true);
         Assert.That(topRowBefore, Does.StartWith("line "), "the view is parked over earlier output, not the tail");
 
         // Push the ring past capacity and evict, writing STRAIGHT to the emulator -- not through the read loop,
@@ -177,7 +177,7 @@ public class AutoScrollToBottomTests
             terminal.WriteLine($"flood {i}");
 
         Assert.That(view.ViewportY, Is.LessThan(parked), "the ring dropped lines off the top and the viewport moved with them");
-        Assert.That(terminal.Buffer.Lines[view.ViewportY].TranslateToString(trimRight: true), Is.EqualTo(topRowBefore),
+        Assert.That(terminal.Buffer.Lines[view.ViewportY]!.TranslateToString(trimRight: true), Is.EqualTo(topRowBefore),
             "the same row is still at the top of the parked view");
 
         connection.Done();

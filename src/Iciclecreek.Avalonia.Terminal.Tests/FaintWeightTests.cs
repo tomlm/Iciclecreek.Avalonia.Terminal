@@ -88,7 +88,7 @@ public class FaintWeightTests
         Assert.That(runs, Is.Not.Empty, "the frame drew no glyph");
         Assert.Multiple(() =>
         {
-            Assert.That(runs.Select(r => r.GlyphRun.GlyphTypeface.Weight), Is.All.EqualTo(FontWeight.Normal),
+            Assert.That(runs.Select(r => r.GlyphRun!.GlyphTypeface.Weight), Is.All.EqualTo(FontWeight.Normal),
                 "faint must keep the regular face, not switch to Thin");
             Assert.That(runs.Select(r => r.Foreground!.Opacity), Is.All.EqualTo(0.25).Within(1e-9),
                 "and is still dimmed by the faint opacity");
@@ -108,7 +108,7 @@ public class FaintWeightTests
         Assert.That(runs, Is.Not.Empty, "the frame drew no glyph");
         Assert.Multiple(() =>
         {
-            Assert.That(runs.Select(r => r.GlyphRun.GlyphTypeface.Weight), Is.All.EqualTo(FontWeight.Bold));
+            Assert.That(runs.Select(r => r.GlyphRun!.GlyphTypeface.Weight), Is.All.EqualTo(FontWeight.Bold));
             Assert.That(runs.Select(r => r.Foreground!.Opacity), Is.All.EqualTo(0.25).Within(1e-9));
         });
     }

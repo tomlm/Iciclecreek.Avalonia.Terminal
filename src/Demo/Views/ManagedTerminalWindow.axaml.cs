@@ -264,7 +264,7 @@ namespace Demo.Views
         {
             _findBox = new TextBox
             {
-                Watermark = "Find",
+                PlaceholderText = "Find",
                 MinWidth = 220,
                 VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
             };
