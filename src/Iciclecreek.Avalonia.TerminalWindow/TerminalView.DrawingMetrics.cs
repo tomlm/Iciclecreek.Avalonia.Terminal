@@ -92,6 +92,16 @@ namespace Iciclecreek.Terminal
             }
         }
 
+        /// <summary>
+        /// How far below a row's top <paramref name="text"/> is drawn for its baseline to be the grid's.
+        /// </summary>
+        /// <remarks>
+        /// FormattedText is placed by its top edge and finds the baseline from the faces it draws. That is
+        /// the grid's only when they share the regular face's line metrics: an italic that does not, or a
+        /// fallback font, would put a shaped run above or below the glyph runs beside it.
+        /// </remarks>
+        private double ShapedTextOffsetY(FormattedText text) => TextOffsetY + (_baseline - text.Baseline);
+
         // Private-use icons, including the supplementary planes. Powerline separators
         // must still join their neighbours, even when the font draws them.
         internal static bool IsIcon(int codePoint) => codePoint is
