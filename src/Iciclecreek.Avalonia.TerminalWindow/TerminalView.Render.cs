@@ -2031,22 +2031,25 @@ namespace Iciclecreek.Terminal
         /// cell: the run's natural width, which is its cell count times the font's cell, becomes its
         /// cell count times the adjusted one, and every glyph lands on its own column. The glyphs are
         /// narrowed or widened by the same few percent, where the glyph-run path keeps them as drawn.</para>
-        /// <para>Vertically it is placed like every glyph, centred in the adjusted row.</para>
-        /// <para>With no adjustment this is exactly the DrawText it replaced.</para>
+        /// <para>Vertically it is placed like every glyph, on the grid's baseline in the adjusted row:
+        /// see <see cref="ShapedTextOffsetY"/>.</para>
+        /// <para>With no adjustment, and a face that shares the grid's baseline, this is exactly the
+        /// DrawText it replaced.</para>
         /// </remarks>
         private void DrawCellText(DrawingContext context, FormattedText text, Point origin,
                                   IBrush? ink = null, CachedTextRun? run = null, bool varied = false)
         {
             var variations = (run?.Varied ?? varied) ? _variableFonts : null;
             var stretch = _fontCellWidth > 0 && _charWidth > 0 ? _charWidth / _fontCellWidth : 1.0;
-            if (stretch == 1.0 && TextOffsetY == 0 && (ink is null || _fontOptions?.Thicken != true))
+            var offsetY = ShapedTextOffsetY(text);
+            if (stretch == 1.0 && offsetY == 0 && (ink is null || _fontOptions?.Thicken != true))
             {
                 if (variations?.DrawText(context, text, origin, ink is null ? 0 : VariationStroke) != true)
                     context.DrawText(text, origin);
                 return;
             }
 
-            var place = Matrix.CreateScale(stretch, 1.0) * Matrix.CreateTranslation(origin.X, origin.Y + TextOffsetY);
+            var place = Matrix.CreateScale(stretch, 1.0) * Matrix.CreateTranslation(origin.X, origin.Y + offsetY);
             using (context.PushTransform(place))
             {
                 if (variations?.DrawText(context, text, default, ink is null ? 0 : VariationStroke) == true)
@@ -2454,7 +2457,7 @@ namespace Iciclecreek.Terminal
                             using var icon = iconScale < 1
                                 ? context.PushTransform(ScaleIcon(iconScale, new Point(alignX, alignY), formatted.Width))
                                 : default;
-                            var origin = new Point(alignX, alignY + TextOffsetY);
+                            var origin = new Point(alignX, alignY + ShapedTextOffsetY(formatted));
                             if (!IsVaried(typeface) ||
                                 _variableFonts?.DrawText(context, formatted, origin, VariationStroke) != true)
                             {
@@ -2900,7 +2903,7 @@ namespace Iciclecreek.Terminal
                             }
                             else
                             {
-                                var origin = new Point(posX + _glyphOffset.X, rowTop + TextOffsetY);
+                                var origin = new Point(posX + _glyphOffset.X, rowTop + ShapedTextOffsetY(formattedText));
                                 if (!IsVaried(typeface) ||
                                     _variableFonts?.DrawText(context, formattedText, origin, stroke: 0) != true)
                                     context.DrawText(formattedText, origin);
@@ -3024,6 +3027,7 @@ namespace Iciclecreek.Terminal
             double boxTop = Math.Min(posY, Snap(textY, scale));
             double boxBottom = Math.Max(posY + cellHeight, Snap(textY + _fontCellHeight, scale));
             double boxHeight = boxBottom - boxTop;
+            var textOrigin = new Point(posX, posY + ShapedTextOffsetY(formattedText));
 
             using (context.PushClip(new Rect(posX, boxTop, textWidth, boxHeight)))
             {
@@ -3033,7 +3037,7 @@ namespace Iciclecreek.Terminal
                 // Draw the preedit text
                 if (cellScale == 1.0)
                 {
-                    context.DrawText(formattedText, new Point(posX, textY));
+                    context.DrawText(formattedText, textOrigin);
                 }
                 else
                 {
@@ -3045,7 +3049,7 @@ namespace Iciclecreek.Terminal
                     var widen = Matrix.CreateScale(cellScale, 1.0);
                     var back = Matrix.CreateTranslation(posX, posY);
                     using (context.PushTransform(toOrigin * widen * back))
-                        context.DrawText(formattedText, new Point(posX, textY));
+                        context.DrawText(formattedText, textOrigin);
                 }
 
                 // Draw underline to indicate uncommitted composition text
