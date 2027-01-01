@@ -1,3 +1,5 @@
+using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using XTerm.Common;
 using XTerm.Events;
@@ -69,5 +71,42 @@ public partial class TerminalView
                 && _isAlternateBuffer == _terminal.IsAlternateBufferActive;
             return TerminalSnapshot.Capture(_terminalLock, _terminal, scope, selectionCurrent);
         }
+    }
+
+    /// <summary>
+    /// Run <paramref name="read"/> against the emulator on the UI thread, serialized with PTY
+    /// output, so everything it reads comes from the same moment: the cursor, the active screen,
+    /// shell-integration state, rows and their marks. Returns false, without calling it, before
+    /// initialisation or after disposal.
+    /// </summary>
+    /// <remarks>
+    /// <para><paramref name="read"/> runs while output waits for it, so it must:</para>
+    /// <list type="bullet">
+    /// <item>only read. No writes, no selection, viewport or option changes, and nothing that
+    /// raises an event, because handlers would run inside the same lock.</item>
+    /// <item>be short. Each chunk of output waits until it returns.</item>
+    /// <item>never wait on another thread, a task or the dispatcher. The PTY reader cannot finish
+    /// a chunk until it returns, so waiting on anything that needs the reader deadlocks.</item>
+    /// <item>return plain values, such as strings, numbers or copied mark lists, rather than
+    /// <c>BufferLine</c> or buffer objects, which output keeps rewriting after it returns.</item>
+    /// </list>
+    /// <para>An exception thrown by <paramref name="read"/> reaches the caller after the lock is
+    /// released. Calls may nest. To export text, use <see cref="CaptureSnapshot"/>, which copies
+    /// rows and holds the lock only for the copy.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Called off the UI thread.</exception>
+    public bool TryReadTerminal<T>(Func<XTerm.Terminal, T> read, [MaybeNullWhen(false)] out T result)
+    {
+        VerifyAccess();
+        ArgumentNullException.ThrowIfNull(read);
+        if (_disposed || _terminal == null)
+        {
+            result = default;
+            return false;
+        }
+
+        lock (_terminalLock)
+            result = read(_terminal);
+        return true;
     }
 }
