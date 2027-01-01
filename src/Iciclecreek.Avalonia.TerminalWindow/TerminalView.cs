@@ -1883,6 +1883,8 @@ namespace Iciclecreek.Terminal
                 BufferSizeProperty);
 
             FocusableProperty.OverrideDefaultValue<TerminalView>(true);
+
+            ObserveAncestorVisibility();
         }
 
 #pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
@@ -1962,6 +1964,10 @@ namespace Iciclecreek.Terminal
                 EnableWindowManipulation(options.WindowOptions);
 
             _terminal = new XT.Terminal(options);
+
+            // The emulator starts out visible; a view built in a background tab, or not yet in a window,
+            // is not. No program can have asked for reports yet, so this only sets what 998 n answers.
+            SyncVisibility();
 
             // Point the property at the emulator's OWN options from here on. XTerm.NET snapshots what it
             // is constructed with, so `options` above is no longer the object the emulator reads -- and a
@@ -3114,7 +3120,15 @@ namespace Iciclecreek.Terminal
         /// Call after the view has been re-attached to a new visual tree to restore
         /// normal cleanup behaviour and ensure render handlers are wired up.
         /// </summary>
-        public void EndReparent() => _suppressCleanupOnDetach = false;
+        /// <remarks>
+        /// The visibility reported to the program is held from <see cref="BeginReparent"/> until here, and
+        /// settled once afterwards, so a move sends at most one change.
+        /// </remarks>
+        public void EndReparent()
+        {
+            _suppressCleanupOnDetach = false;
+            ScheduleVisibilitySync();
+        }
 
         /// <summary>
         /// Whether <see cref="Dispose"/> has run. A disposed view stops taking part in the logical
@@ -4310,6 +4324,8 @@ namespace Iciclecreek.Terminal
         private async void OnTerminalDataReceived(object? sender, XT.Events.TerminalEvents.DataEventArgs e)
         {
             // Terminal wants to send data (typically in response to device status queries, etc.)
+            if (CaptureVisibilityReport(e.Data))
+                return;
             if (Dispatcher.UIThread.CheckAccess() && _replyPermit is { } permit && permit != _writePermit)
                 return;
             await SendToPtyAsync(e.Data).ConfigureAwait(false);

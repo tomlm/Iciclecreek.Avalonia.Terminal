@@ -242,6 +242,10 @@ namespace Iciclecreek.Terminal
             _externalConnection = true;
             _processCts = new CancellationTokenSource();
 
+            // This view's state before the session's first byte is parsed, so a program that asks at once
+            // is answered for the view it is now in, not whatever a queued recompute has yet to settle.
+            SyncVisibility();
+
             // Same ordering as the spawn path: publish the connection, SUBSCRIBE, then start the reader. An
             // attached connection may already have a live process behind it, so an exit can arrive immediately
             // — subscribing after the reader starts is a window in which it is missed entirely.
@@ -565,6 +569,10 @@ namespace Iciclecreek.Terminal
                     }
                 }
                 ForgetShellState();
+
+                // As on attach: the view's state before the reader starts, so a program that asks at once is
+                // answered for where the view is now, not whatever a queued recompute has yet to settle.
+                SyncVisibility();
 
                 // The emulator can be re-gridded while the spawn is awaited -- for an early launch the first
                 // layout usually lands there -- and ArrangeOverride had no connection then to pass the size
