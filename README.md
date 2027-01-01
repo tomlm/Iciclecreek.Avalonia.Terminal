@@ -145,6 +145,7 @@ public partial class MainWindow : Window
 | `ScrollPageUp()` / `ScrollPageDown()` | Move the viewport a screenful through the scrollback |
 | `ScrollToTop()` / `ScrollToBottom()` | Jump to the oldest line, or back to the live output |
 | `ResetEmulator()` | Reset screen and modes without restarting the process, then follow the tail if enabled |
+| `ClearAboveCursor()` | For a program that is still running: erases the scrollback and deletes the rows above the cursor, so the cursor's row becomes the first row and the rows below it move up with it. The program is not told. Does nothing on the alternate screen. Call it on the UI thread |
 | `CaptureSnapshot(scope)` | Capture terminal text, selection and colours while the process continues running |
 | `AttachConnection(IPtyConnection)` | Drives the terminal from a PTY the caller owns. Throws if the template has not been applied |
 | `DetachConnection()` | Stops following the current connection and hands it back, without stopping the process |
