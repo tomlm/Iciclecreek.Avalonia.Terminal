@@ -1225,9 +1225,8 @@ namespace Iciclecreek.Terminal
         /// Whether text that looks like a URL is treated as a link. Defaults to <see langword="true"/>.
         /// </summary>
         /// <remarks>
-        /// Only the pattern match. Links a program declares with OSC 8 are unaffected: they are a
-        /// statement from the program rather than a guess about the text, and remain hoverable and
-        /// clickable either way.
+        /// Only the pattern match. Links a program declares with OSC 8 are governed separately, by
+        /// <see cref="DetectDeclaredLinks"/>.
         /// </remarks>
         public static readonly StyledProperty<bool> DetectUrlsProperty =
             AvaloniaProperty.Register<TerminalView, bool>(
@@ -1239,6 +1238,28 @@ namespace Iciclecreek.Terminal
         {
             get => GetValue(DetectUrlsProperty);
             set => SetValue(DetectUrlsProperty, value);
+        }
+
+        /// <summary>
+        /// Whether links a program declares with OSC 8 are treated as links. Defaults to
+        /// <see langword="true"/>.
+        /// </summary>
+        /// <remarks>
+        /// Off, a declared link is ignored everywhere: no underline, no hand cursor, nothing in
+        /// <see cref="HoveredLink"/> and no <see cref="UrlClicked"/>. The cells are then looked at as
+        /// plain text, so a visible URL under an ignored declared link is still found while
+        /// <see cref="DetectUrls"/> is on.
+        /// </remarks>
+        public static readonly StyledProperty<bool> DetectDeclaredLinksProperty =
+            AvaloniaProperty.Register<TerminalView, bool>(
+                nameof(DetectDeclaredLinks),
+                defaultValue: true);
+
+        /// <inheritdoc cref="DetectDeclaredLinksProperty"/>
+        public bool DetectDeclaredLinks
+        {
+            get => GetValue(DetectDeclaredLinksProperty);
+            set => SetValue(DetectDeclaredLinksProperty, value);
         }
 
         /// <summary>
@@ -2886,7 +2907,8 @@ namespace Iciclecreek.Terminal
 
             // What counts as a link, or when one shows, has changed: drop the current hover rather than
             // leave a highlight the new rules would not have drawn. The next pointer move re-evaluates.
-            if (change.Property == DetectUrlsProperty || change.Property == LinkClickModifiersProperty ||
+            if (change.Property == DetectUrlsProperty || change.Property == DetectDeclaredLinksProperty ||
+                change.Property == LinkClickModifiersProperty ||
                 change.Property == LinkHighlightRequiresModifierProperty)
                 ClearHoveredUrl();
 

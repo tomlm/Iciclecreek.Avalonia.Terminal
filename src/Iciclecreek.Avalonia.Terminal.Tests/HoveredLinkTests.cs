@@ -354,6 +354,120 @@ public class HoveredLinkTests
         finally { window.Close(); }
     }
 
+    // ---- declared-link detection ------------------------------------------------------------
+
+    // A declared link over text that is itself a URL: columns 0..18 carry both.
+    private static readonly string DeclaredOverUrl =
+        Link("https://declared.example/x") + "https://example.com" + Link("") + " tail";
+
+    [AvaloniaTest]
+    public void Declared_links_are_detected_by_default()
+    {
+        Assert.That(new TerminalView().DetectDeclaredLinks, Is.True);
+        Assert.That(new TerminalControl().DetectDeclaredLinks, Is.True);
+        Assert.That(new TerminalWindow().DetectDeclaredLinks, Is.True);
+
+        var (view, window) = LiveView(DeclaredOverUrl);
+        try
+        {
+            MoveTo(view, col: 5);
+
+            Assert.That(view.HoveredLink?.Url, Is.EqualTo("https://declared.example/x"), "the declared link wins");
+            Assert.That(view.HoveredLink!.FromSequence, Is.True);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public void Turning_declared_links_off_ignores_them()
+    {
+        var (view, window) = LiveView(Link("https://example.com/deep") + "click here" + Link(""));
+        try
+        {
+            view.DetectDeclaredLinks = false;
+            var changes = Record(view);
+            var clicked = RecordClicks(view);
+
+            MoveTo(view, col: 3);
+            Assert.That(view.HoveredLink, Is.Null);
+            Assert.That(view.Cursor, Is.Null, "no hand cursor");
+
+            Click(view, col: 3, KeyModifiers.Control);
+            Assert.That(clicked, Is.Empty);
+            Assert.That(changes, Is.Empty);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public void Turning_declared_links_off_still_finds_a_visible_url_beneath()
+    {
+        var (view, window) = LiveView(DeclaredOverUrl);
+        try
+        {
+            view.DetectDeclaredLinks = false;
+            var clicked = RecordClicks(view);
+
+            MoveTo(view, col: 5);
+            Click(view, col: 5, KeyModifiers.Control);
+
+            Assert.That(view.HoveredLink?.Url, Is.EqualTo("https://example.com"));
+            Assert.That(view.HoveredLink!.FromSequence, Is.False);
+            Assert.That(view.HoveredLink.Segments, Is.EqualTo(new[]
+            {
+                new TerminalLinkSegment(view.Terminal.Buffer.ViewportY, 0, 18),
+            }));
+            Assert.That(clicked, Is.EqualTo(new[] { "https://example.com" }));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public void Turning_both_kinds_off_finds_nothing()
+    {
+        var (view, window) = LiveView(DeclaredOverUrl);
+        try
+        {
+            view.DetectDeclaredLinks = false;
+            view.DetectUrls = false;
+            var clicked = RecordClicks(view);
+
+            MoveTo(view, col: 5);
+            Click(view, col: 5, KeyModifiers.Control);
+
+            Assert.That(view.HoveredLink, Is.Null);
+            Assert.That(view.Cursor, Is.Null);
+            Assert.That(clicked, Is.Empty);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTest]
+    public void Toggling_declared_links_clears_and_restores_a_current_hover()
+    {
+        var (view, window) = LiveView(Link("https://example.com/deep") + "click here" + Link(""));
+        try
+        {
+            MoveTo(view, col: 3);
+            Assert.That(view.HoveredLink?.Url, Is.EqualTo("https://example.com/deep"));
+            var changes = Record(view);
+
+            view.DetectDeclaredLinks = false;
+            Assert.That(view.HoveredLink, Is.Null, "dropped at once, without the pointer moving");
+            Assert.That(view.Cursor, Is.Null, "and the hand cursor with it");
+            MoveTo(view, col: 3);
+            Assert.That(view.HoveredLink, Is.Null, "and not found again while off");
+
+            view.DetectDeclaredLinks = true;
+            MoveTo(view, col: 3);
+            Assert.That(view.HoveredLink?.Url, Is.EqualTo("https://example.com/deep"), "back on the same cell");
+            Assert.That(view.Cursor, Is.Not.Null);
+
+            Assert.That(changes.Select(c => c.Link?.Url), Is.EqualTo(new[] { null, "https://example.com/deep" }));
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTest]
     public void A_handler_that_throws_does_not_break_the_hover()
     {
@@ -383,6 +497,7 @@ public class HoveredLinkTests
             LinkClickModifiers = KeyModifiers.Meta,
             LinkHighlightRequiresModifier = true,
             DetectUrls = false,
+            DetectDeclaredLinks = false,
         };
         var host = TerminalHost.Show(control);
         var terminalWindow = new TerminalWindow
@@ -391,6 +506,7 @@ public class HoveredLinkTests
             LinkClickModifiers = KeyModifiers.Alt,
             LinkHighlightRequiresModifier = true,
             DetectUrls = false,
+            DetectDeclaredLinks = false,
         }.Realise();
         try
         {
@@ -403,6 +519,7 @@ public class HoveredLinkTests
                 Assert.That(view.LinkClickModifiers, Is.EqualTo(modifiers));
                 Assert.That(view.LinkHighlightRequiresModifier, Is.True);
                 Assert.That(view.DetectUrls, Is.False);
+                Assert.That(view.DetectDeclaredLinks, Is.False);
             }
         }
         finally
