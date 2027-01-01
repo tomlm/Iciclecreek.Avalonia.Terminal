@@ -781,6 +781,8 @@ namespace Iciclecreek.Terminal
             var sniffOnReadTask = _outputOnReadTask;
             var reported = sniffed ? new ReadOnlyMemory<byte>(chunk.ToArray()) : default;
 
+            NoteOutputForCompaction();
+
             long lockRequested = System.Diagnostics.Stopwatch.GetTimestamp();
             lock (_terminalLock)
             {
@@ -871,6 +873,8 @@ namespace Iciclecreek.Terminal
                 if (!_atomicUpdate)
                     _frameCapture.PublishThrottled(_terminal, Interlocked.Read(ref _liveWriteGeneration));
             }
+
+            ArmCompactionAfterOutput(sessionId);
 
             // On the read task the handler runs here, straight through, AFTER the write and outside
             // the lock -- unconditionally, since the session check above already accepted the chunk.

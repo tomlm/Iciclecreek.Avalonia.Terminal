@@ -3147,6 +3147,7 @@ namespace Iciclecreek.Terminal
                 return;
 
             _disposed = true;
+            DisposeCompaction();
 
             // The uploads go HERE and not on visual detach: detachment happens during ordinary
             // initialisation and reparenting, both followed by more painting. A frame still in flight
@@ -4663,6 +4664,12 @@ namespace Iciclecreek.Terminal
                     // holding the terminal lock across a call into the platform would block the
                     // reader for no reason.
                     _ptyConnection?.Resize(newCols, newRows);
+
+                    // A re-grid can restore packed rows and push screen rows into the history. Noted as
+                    // output first: a pass about to disarm then sees it and arms again, and a drag
+                    // waits for its own quiet spell.
+                    NoteOutputForCompaction();
+                    ArmCompaction(Interlocked.Read(ref _sessionId));
 
                     RaiseMaxScrollbackChanged(oldMax, newMax);
                     RaisePropertyChanged(ViewportLinesProperty, default(int), ViewportLines);
