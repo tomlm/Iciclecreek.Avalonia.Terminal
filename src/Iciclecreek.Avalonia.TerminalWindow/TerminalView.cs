@@ -2325,6 +2325,156 @@ namespace Iciclecreek.Terminal
         }
 
         /// <summary>
+        /// Drop the old output while a program is still running: erase the scrollback and delete the rows
+        /// above the cursor, so the cursor's row becomes the first row of the screen. The rows below it move
+        /// up with it and blank rows fill the bottom. Use <see cref="ClearScreen"/> at a prompt or when the
+        /// session has ended instead.
+        /// </summary>
+        /// <remarks>
+        /// <para>Ghostty's behaviour when its clear shortcut is used away from a prompt. In order, and all
+        /// in one hold of the lock the output reader writes under, so no output can land between the steps:
+        /// the scrollback is erased; the rows above the cursor are deleted, not blanked; the rows added at
+        /// the bottom are blank in the default colours, not the program's current background; the cursor
+        /// keeps its column (and a pending wrap) on the first row; every Kitty placement and Sixel picture on
+        /// the screen is removed; the selection is cleared, and a <see cref="SelectInputAsync"/> still waiting
+        /// gives up and returns false; the view ends at the bottom. Search results,
+        /// prompt marks and links on the rows that remain move with their rows.</para>
+        /// <para>The program's scroll region, margins and origin mode are kept as they were. A cursor row
+        /// that continued a wrapped line no longer does, since the row it continued is gone. A cursor saved
+        /// with <c>ESC 7</c> moves up with its row, and onto the first row when its own row was deleted, so
+        /// it stays on the screen. Stored Kitty image data is kept, so a program can place an image again
+        /// by its id.</para>
+        /// <para>Nothing happens on the alternate screen, where the program owns the whole screen and
+        /// would be left drawing over rows that moved. Nothing happens before <see cref="OnInitialized"/>
+        /// has run or after disposal.</para>
+        /// <para><b>The program is not told.</b> One that positions its cursor absolutely, or moves it
+        /// relative to rows it drew above the cursor, may draw in the wrong place until it next repaints.
+        /// On Windows, ConPTY keeps its own copy of the screen and is not told either, so its next redraw
+        /// may put the cursor or text back where they were before the clear.</para>
+        /// <para>UI thread only: the selection, the search results and the hovered link belong to it.
+        /// Throws <see cref="InvalidOperationException"/> when called from any other thread.</para>
+        /// </remarks>
+        public void ClearAboveCursor()
+        {
+            VerifyAccess();
+            if (_disposed || _terminal == null)
+                return;
+
+            int oldMax, newMax, oldY, newY;
+            lock (_terminalLock)
+            {
+                if (_terminal.IsAlternateBufferActive)
+                    return;
+
+                var buffer = _terminal.Buffer;
+                oldMax = MaxScrollback;
+                oldY = buffer.ViewportY;
+                Interlocked.Increment(ref _liveWriteGeneration);
+
+                var removed = EraseAboveCursor(buffer);
+                buffer.ClearImages();
+
+                // Absolute rows, so they move with the rows that are left; one whose row was deleted goes.
+                _inputStartRow = _inputStartRow >= removed ? _inputStartRow - removed : -1;
+                _lastOutputRow = _lastOutputRow >= removed ? _lastOutputRow - removed : -1;
+
+                // With the cursor already on the first row, the trim count rises by exactly what the
+                // viewport falls, so a pending select's context would otherwise compare equal.
+                _promptGeneration++;
+
+                // A capture is keyed on the viewport's top row, which can be the same number before and
+                // after, and one taken before the clear would be drawn while a write is in progress.
+                _frameCapture.InvalidateAll();
+                buffer.ScrollToBottom();
+                newMax = MaxScrollback;
+                newY = buffer.ViewportY;
+            }
+
+            // After the lock, as ResetEmulator does: these can call host code.
+            // The selection, with the pending selection and URL clicks (ClearLocalGestures).
+            ClearScreenSelection();
+            ClearHoveredUrl();
+            RaiseMaxScrollbackChanged(oldMax, newMax);
+            RaiseViewportYChanged(oldY, newY);
+            FollowTail();
+            NotifyInputMethodCoalesced();
+            RequestPaint();
+        }
+
+        /// <summary>
+        /// The buffer half of <see cref="ClearAboveCursor"/>. Returns how many absolute rows were removed
+        /// above the cursor's row: the scrollback plus the screen rows above the cursor.
+        /// </summary>
+        /// <remarks>
+        /// The rows above the cursor go out the way output sends rows off the top: scrolled into the
+        /// scrollback, which is then erased. Both steps are counted as trimmed lines, so everything that
+        /// tracks rows by the buffer's trim count -- the emulator's selection, search results, the running
+        /// row numbering -- follows the rows that are left without being told. Deleting them from the
+        /// ring directly would leave all of those pointing a screen's worth of rows too low.
+        /// </remarks>
+        private static int EraseAboveCursor(TerminalBuffer buffer)
+        {
+            int x = buffer.X, y = buffer.Y, rows = buffer.Rows;
+            bool pendingWrap = buffer.PendingWrap;
+            int removed = buffer.YBase + y;
+
+            buffer.ClearScrollback();
+
+            if (y > 0)
+            {
+                // Scrolled with the whole screen as the region: inside the program's own region the
+                // rows would not reach the scrollback, and the wrong rows would move.
+                int top = buffer.ScrollTop, bottom = buffer.ScrollBottom;
+                int left = buffer.ScrollLeft, right = buffer.ScrollRight;
+                bool fullWidth = buffer.MarginsAreFullWidth;
+
+                // With no scrollback the scroll splices the rows out uncounted, so lend it one row.
+                bool noScrollback = buffer.Lines.MaxLength <= rows;
+                if (noScrollback)
+                    buffer.SetScrollback(1);
+
+                buffer.ResetScrollRegion();
+                buffer.ScrollUp(y);
+                buffer.SetScrollRegion(top, bottom);
+                if (!fullWidth)
+                    buffer.SetLeftRightMargins(left, right);
+
+                buffer.ClearScrollback();
+                if (noScrollback)
+                    buffer.SetScrollback(0);
+
+                // The scroll fills with the program's current background; a cleared row is blank.
+                for (int row = rows - y; row < rows; row++)
+                {
+                    var line = buffer.GetLine(row);
+                    if (line == null)
+                        continue;
+                    line.Fill(BufferCell.Space);
+                    line.IsWrapped = false;
+                    line.LineAttribute = LineAttribute.Normal;
+                }
+
+                buffer.SavedCursorState.Y = Math.Max(0, buffer.SavedCursorState.Y - y);
+
+                // SetCursor cancels a pending wrap; the raw move keeps one, and only then is it asked for.
+                if (pendingWrap)
+                    buffer.SetCursorRaw(x, 0);
+                else
+                    buffer.SetCursor(x, 0);
+            }
+
+            // Whatever the first row continued -- a row above the cursor, or scrollback -- is gone.
+            if (buffer.GetLine(0) is { } first)
+                first.IsWrapped = false;
+
+            // An OSC 66 block hangs only downward from its own row, so one reaching into a deleted row
+            // was anchored on a deleted row and went with it: nothing left is torn, but the flag saying
+            // tall blocks exist may now be stale.
+            buffer.RefreshMultiRowSizedRuns();
+            return removed;
+        }
+
+        /// <summary>
         /// The text of the row the cursor sits on, trailing blanks trimmed. Read it as a session goes
         /// dormant so the sleeping view can show the shell's REAL last prompt instead of a synthesized one.
         /// </summary>
