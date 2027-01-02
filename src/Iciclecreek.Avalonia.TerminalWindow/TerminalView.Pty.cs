@@ -570,6 +570,16 @@ namespace Iciclecreek.Terminal
                 }
                 ForgetShellState();
 
+                // A process this view starts has not asked for visibility reports, whatever the one before it
+                // did. The emulator outlives processes, so mode 2033 left set by the previous one would have
+                // the report below, and every later change, sent to a program that never asked. Only here:
+                // an attached connection may be the same program coming back, and keeps the mode. Cleared by
+                // the sequence itself because the mode has no public setter; its ESC begins a fresh sequence
+                // whatever the previous process left half-written, and it raises no reply. Under the lock
+                // the reader writes under, though the new session's reader has not started yet.
+                lock (_terminalLock)
+                    _terminal.Write("\u001b[?2033l");
+
                 // As on attach: the view's state before the reader starts, so a program that asks at once is
                 // answered for where the view is now, not whatever a queued recompute has yet to settle.
                 SyncVisibility();

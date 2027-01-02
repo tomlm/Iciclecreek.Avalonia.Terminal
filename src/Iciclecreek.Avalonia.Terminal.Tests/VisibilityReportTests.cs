@@ -408,6 +408,91 @@ public class VisibilityReportTests
         finally { rig.Close(); output.Done(); }
     }
 
+    /// <summary>
+    /// A process the view launches does not inherit mode 2033 from the one before it in the same view.
+    /// </summary>
+    /// <remarks>
+    /// The view is hidden while the relaunch is in flight and the dispatcher pumped only at Normal
+    /// priority, so the only thing that can bring the emulator into line with it is the launch itself,
+    /// before the new reader starts. With the old program's mode still set, that would send the new
+    /// program a report it never asked for.
+    /// </remarks>
+    [AvaloniaTest]
+    public void A_relaunched_process_is_not_sent_reports_the_previous_one_asked_for()
+    {
+        var rig = new Rig(attach: false);
+        var firstOutput = new PushStream();
+        var first = new RecordingConnection(firstOutput);
+        var secondOutput = new PushStream();
+        var second = new RecordingConnection(secondOutput);
+        var spawns = new Queue<IPtyConnection>(new IPtyConnection[] { first, second });
+        rig.View.PtySpawnOverride = (_, _) => Task.FromResult(spawns.Dequeue());
+        try
+        {
+            var launch = rig.View.LaunchProcess(null, "sh");
+            PumpUntil(() => launch.IsCompleted);
+            firstOutput.Push($"{Esc}[?2033h");
+            PumpUntil(() => first.Written.Length > 0);
+            Assert.That(first.Written, Is.EqualTo(ShownReport), "sanity: the first program turned the mode on");
+
+            rig.Outer.IsVisible = false;   // queued at Background, not settled while the relaunch runs
+            var relaunch = rig.View.LaunchProcess(null, "sh");
+            PumpUntil(() => relaunch.IsCompleted, DispatcherPriority.Normal);
+            Settle();
+            Assert.That(second.Written, Is.Empty, "the new program never asked for reports");
+            Assert.That(first.Written, Is.EqualTo(ShownReport), "and the old one is gone");
+
+            secondOutput.Push($"{Esc}[?2033h");
+            PumpUntil(() => second.Written.Length > 0);
+            rig.Outer.IsVisible = true;
+            Settle();
+            Assert.That(second.Written, Is.EqualTo(HiddenReport + ShownReport),
+                "once it sets the mode itself it is told the state, then each change");
+        }
+        finally { rig.Close(); firstOutput.Done(); secondOutput.Done(); }
+    }
+
+    /// <summary>
+    /// A view built inside a hidden ancestor, with its connection attached before it had an emulator,
+    /// answers hidden from the start.
+    /// </summary>
+    /// <remarks>
+    /// The question is already in the pty's output, so the reader answers it as soon as initialisation
+    /// starts it, and the dispatcher is pumped only at Normal priority: what the emulator was given when
+    /// it was built is the only thing that can have set the answer.
+    /// </remarks>
+    [AvaloniaTest]
+    public void A_view_initialised_inside_a_hidden_ancestor_answers_hidden_before_a_queued_recompute_runs()
+    {
+        var hiddenHost = new Border { IsVisible = false };
+        var window = ShowIn(hiddenHost);
+        var output = new PushStream();
+        var pty = new RecordingConnection(output);
+        output.Push($"{Esc}[?998n");
+        var view = new TerminalView { Process = "" };
+        try
+        {
+            view.AttachConnection(pty);   // no emulator yet: the reader waits for one
+            hiddenHost.Child = view;      // initialised here, and the reader started
+            PumpUntil(() => pty.Written.Length > 0, DispatcherPriority.Normal);
+
+            Assert.That(pty.Written, Is.EqualTo(HiddenReport));
+        }
+        finally { window.Close(); output.Done(); }
+    }
+
+    /// <summary>
+    /// Runs the dispatcher until <paramref name="done"/>, at <paramref name="priority"/> and above only
+    /// when given, so a test can keep a Background recompute queued. Bounded, so a regression fails
+    /// the assertion after it rather than hanging the run.
+    /// </summary>
+    private static void PumpUntil(Func<bool> done, DispatcherPriority? priority = null)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!done() && DateTime.UtcNow < deadline)
+            Dispatcher.UIThread.RunJobs(priority);
+    }
+
     // ---- where the report goes ----------------------------------------------------------------
 
     [AvaloniaTest]
