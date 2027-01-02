@@ -26,7 +26,8 @@ namespace Iciclecreek.Terminal
         /// <summary>
         /// The most rows one step packs while holding <see cref="_terminalLock"/>. The emulator's own
         /// idle pass uses the same bound: 210-310 ns a row at 80 columns and 350-720 ns at 240, so a
-        /// step is under a millisecond, which is as long as a chunk or the UI thread can be kept waiting.
+        /// step holds the lock for under a millisecond at a time. That bounds one hold, not the total
+        /// wait: the next step can take the lock again at once.
         /// </summary>
         internal const int CompactionStepRows = 1024;
 
@@ -77,7 +78,12 @@ namespace Iciclecreek.Terminal
         /// Called after a chunk for <paramref name="sessionId"/> is written: arms a pass unless one is
         /// already armed for that session, which is every chunk but the first after a quiet spell.
         /// </summary>
-        private void ArmCompactionAfterOutput(long sessionId)
+        /// <remarks>
+        /// It runs after the chunk has released the lock, so a newer session can attach and arm before
+        /// it does, and this then arms for the session it came from. <see cref="RunCompaction"/> gives
+        /// the newer session its pass back. Internal so a test can stage that order.
+        /// </remarks>
+        internal void ArmCompactionAfterOutput(long sessionId)
         {
             if (Interlocked.Read(ref _compactionArmedFor) != sessionId)
                 ArmCompaction(sessionId);
@@ -175,8 +181,15 @@ namespace Iciclecreek.Terminal
                     // each side reads the other's old value: the chunk sees a pass armed, this sees no
                     // output, and that chunk's rows are never packed. (The chunk's side is fenced by the
                     // lock it takes between the two.)
-                    if (Volatile.Read(ref _outputSinceCompactionCheck) != 0)
-                        ArmCompaction(Interlocked.Read(ref _sessionId));
+                    //
+                    // A chunk arms after releasing the lock, so a stale one can overwrite the arming
+                    // of a newer session, whose step this pass then refused. When the view now has
+                    // another session, it gets the pass it lost. This cannot loop: ArmCompaction refuses
+                    // no session, a disposed view and a failed session, and the next pass is armed for
+                    // the current session, so it re-arms only if the session changes again.
+                    var current = Interlocked.Read(ref _sessionId);
+                    if (current != armed || Volatile.Read(ref _outputSinceCompactionCheck) != 0)
+                        ArmCompaction(current);
                     return;
                 }
             }

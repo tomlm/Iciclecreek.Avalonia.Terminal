@@ -32,6 +32,12 @@ public class ScrollbackCompactionTests
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// The most rows the emulator packs by itself, in the first write after a real 50 ms pause.
+    /// Whether that happened depends on the machine's speed, so no assertion may depend on it.
+    /// </summary>
+    private const int EmulatorPacksAtMost = 1024;
+
+    /// <summary>
     /// A connection the test feeds, which says when the read loop has come back for more -- that is,
     /// when the chunk before has been through ConsumeOutputChunk completely, arming included.
     /// </summary>
@@ -155,7 +161,7 @@ public class ScrollbackCompactionTests
             // The emulator packs up to 1,024 rows itself after the write that follows a pause; the
             // view's pass packs the rest.
             var packed = view.CompactionRowsPacked;
-            Assert.That(packed, Is.GreaterThanOrEqualTo(History(view) - 1024), "the pass packed the history the flood left");
+            Assert.That(packed, Is.GreaterThanOrEqualTo(History(view) - EmulatorPacksAtMost), "the pass packed the history the flood left");
             Assert.That(view.CompactionSteps, Is.EqualTo(StepsFor(packed)), "full steps, then the one that found nothing left");
             Assert.That(view.CompactionArmed, Is.False, "the pass disarmed once nothing was left");
             Assert.That(view.Terminal.CompactScrollback(), Is.Zero, "nothing was left unpacked");
@@ -248,7 +254,7 @@ public class ScrollbackCompactionTests
         try
         {
             view.Terminal.Options.CompactScrollback = false;
-            pty.Say(Lines(3000));
+            pty.Say(Lines(4000));
             Assert.That(view.CompactionArmed, Is.False, "the option off arms nothing");
 
             StayQuiet(clock);
@@ -259,10 +265,14 @@ public class ScrollbackCompactionTests
             clock.Advance(TimeSpan.FromMinutes(1));
             Assert.That(view.CompactionSteps, Is.Zero, "turning it on starts nothing by itself");
 
+            // This write may come after a real pause, in which case the emulator packs up to 1,024 rows
+            // itself; 4,000 lines leave the view more than 2,000 to pack either way.
             pty.Say("prompt$ ");
             StayQuiet(clock);
-            Assert.That(view.CompactionRowsPacked, Is.GreaterThan(2000), "the next quiet spell packed what was left");
+            Assert.That(view.CompactionRowsPacked, Is.GreaterThanOrEqualTo(History(view) - EmulatorPacksAtMost)
+                .And.GreaterThan(2000), "the next quiet spell packed what was left");
             Assert.That(view.CompactionArmed, Is.False);
+            Assert.That(view.Terminal.CompactScrollback(), Is.Zero, "nothing was left unpacked");
         }
         finally { window.Close(); pty.Dispose(); }
     }
@@ -411,6 +421,41 @@ public class ScrollbackCompactionTests
         finally { wa.Close(); wb.Close(); pty.Dispose(); }
     }
 
+    [AvaloniaTest]
+    public void A_chunk_that_arms_late_for_the_session_it_came_from_does_not_cost_the_newer_session_its_pass()
+    {
+        var clock = new FakeTimeProvider();
+        var (view, window, old) = Attached(clock);
+        var newer = new QuietConnection();
+        try
+        {
+            var lost = view.SessionId;
+
+            // The old session's reader writes its last chunk and releases the lock; before it arms, a
+            // new session attaches, floods and arms.
+            view.AttachConnection(newer);
+            newer.Say(Lines(3000, "newer"));
+            Assert.That(view.CompactionArmed, Is.True, "sanity: the newer session's output armed a pass");
+
+            // Then the old reader arms, for the session it came from, over the newer session's arming.
+            view.ArmCompactionAfterOutput(lost);
+
+            // The first look still sees the flood, the second refuses the old session and re-arms for
+            // the newer one, and one more period runs that pass.
+            StayQuiet(clock);
+            clock.Advance(Quiet);
+
+            Assert.That(view.CompactionRowsPacked, Is.GreaterThan(1500), "the newer session's flood was packed");
+            Assert.That(view.CompactionArmed, Is.False, "and its pass ended");
+            Assert.That(view.Terminal.CompactScrollback(), Is.Zero, "nothing was left unpacked");
+
+            var steps = view.CompactionSteps;
+            clock.Advance(TimeSpan.FromMinutes(10));
+            Assert.That(view.CompactionSteps, Is.EqualTo(steps), "and nothing runs after it");
+        }
+        finally { window.Close(); old.Dispose(); newer.Dispose(); }
+    }
+
     /// <remarks>
     /// The case with nothing pending is the control: the same view, the same output, the same detach,
     /// but its pass has already run to the end. If that case stays alive, something other than the
@@ -534,24 +579,28 @@ public class ScrollbackCompactionTests
         try
         {
             view.Terminal.Options.CompactScrollback = false;   // no packing by the emulator on the way in
-            pty.Say(Lines(3000));
+            pty.Say(Lines(4000));
             view.Terminal.Options.CompactScrollback = true;
+            // After a real pause the emulator packs up to 1,024 rows itself in this write, from the oldest
+            // row up. The viewport sits above those, so its rows are unpacked when the first frame is drawn
+            // whether that happened or not, and 4,000 lines leave the view more than 2,000 to pack.
             pty.Say("prompt$ ");
 
-            view.ViewportY = 100;
+            view.ViewportY = 2 * EmulatorPacksAtMost;
             Dispatcher.UIThread.RunJobs();
             // Highlighted rows, which keep runs of their own keyed on the row's cache.
             var selection = view.Terminal.Selection;
             selection.StartSelection(2, view.ViewportY + 2);
             selection.UpdateSelection(12, view.ViewportY + 4);
             selection.EndSelection();
-            Assert.That(view.ViewportY, Is.LessThan(History(view)), "sanity: the viewport shows history rows");
+            Assert.That(view.ViewportY, Is.EqualTo(2 * EmulatorPacksAtMost), "sanity: the viewport is where it was put");
+            Assert.That(view.ViewportY + view.Terminal.Rows, Is.LessThan(History(view)), "sanity: the viewport shows history rows");
 
             var before = Describe(view);
             Assert.That(before.Count(d => d.StartsWith("glyph")), Is.GreaterThan(view.Terminal.Rows), "sanity: the frame drew text");
 
             StayQuiet(clock);
-            Assert.That(view.CompactionRowsPacked, Is.GreaterThan(2000), "sanity: the history was packed");
+            Assert.That(view.CompactionRowsPacked, Is.GreaterThan(2000), "sanity: the view packed the history");
             for (var row = 0; row < view.Terminal.Rows; row++)
                 Assert.That(view.Terminal.Buffer.GetLine(view.ViewportY + row)!.Cache, Is.Null,
                     "sanity: packing dropped every visible row's runs, so the next frame reads the packed cells");
@@ -592,16 +641,18 @@ public class ScrollbackCompactionTests
         var pty = new QuietConnection();
         try
         {
-            view.AttachConnection(pty);
-            pty.Say(Lines(5000));
-
+            // Recording before the output that arms the timer, so no step can run unrecorded.
             var uiThread = Environment.CurrentManagedThreadId;
             var stepThreads = new ConcurrentBag<int>();
             view.BeforeCompactionStep = () => stepThreads.Add(Environment.CurrentManagedThreadId);
 
+            view.AttachConnection(pty);
+            pty.Say(Lines(5000));
+
             Wait(() => !view.CompactionArmed, "the pass to finish");   // deliberately no RunJobs
 
             Assert.That(view.CompactionSteps, Is.GreaterThan(1));
+            Assert.That(stepThreads, Has.Count.GreaterThanOrEqualTo(view.CompactionSteps), "every step was recorded");
             Assert.That(stepThreads, Does.Not.Contain(uiThread), "no step ran on the UI thread");
             Assert.That(view.Terminal.CompactScrollback(), Is.Zero, "nothing was left unpacked");
         }
@@ -629,10 +680,29 @@ public class ScrollbackCompactionTests
             }) { IsBackground = true };
             worker.Start();
 
+            // The lock is taken with the hang guard as its timeout, so a step that held it while waiting
+            // for the UI thread fails this test instead of hanging the run. CurrentLineText then takes it
+            // again, re-entrantly, as the real caller does.
+            var terminalLock = typeof(TerminalView)
+                .GetField("_terminalLock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(view)!;
+            var uiTookTheLock = true;
             var deadline = DateTime.UtcNow + Patience;
-            while (!done.IsSet && DateTime.UtcNow < deadline)
-                _ = view.CurrentLineText;   // takes _terminalLock on the UI thread
+            while (uiTookTheLock && !done.IsSet && DateTime.UtcNow < deadline)
+            {
+                uiTookTheLock = Monitor.TryEnter(terminalLock, Patience);
+                if (uiTookTheLock)
+                {
+                    try { _ = view.CurrentLineText; }
+                    finally { Monitor.Exit(terminalLock); }
+                }
+            }
+            // Failed: pump so a step waiting on the UI thread can go on and end the pass, and cleanup can
+            // take the lock rather than hang.
+            for (var pumpUntil = DateTime.UtcNow + Patience; !uiTookTheLock && !done.IsSet && DateTime.UtcNow < pumpUntil; Thread.Sleep(1))
+                Dispatcher.UIThread.RunJobs();
 
+            Assert.That(uiTookTheLock, Is.True, "the UI thread waited past the hang guard for a lock a step held");
             Assert.That(done.Wait(Patience), Is.True, "the pass blocked");
             Assert.That(failure, Is.Null);
             Assert.That(view.CompactionArmed, Is.False);
