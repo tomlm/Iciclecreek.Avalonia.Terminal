@@ -898,11 +898,12 @@ namespace Iciclecreek.Terminal
         /// <para>Everything downstream of here — the underline, the hand cursor, requiring press and
         /// release on the same link — takes a <see cref="HoveredUrl"/> and never asks where it came
         /// from, so OSC 8 gets all of it for the cost of this branch.</para>
+        /// <para>With <see cref="DetectDeclaredLinks"/> off the branch is skipped, so the cells fall
+        /// through to the pattern match as if the program had declared nothing.</para>
         /// </remarks>
         internal HoveredUrl? FindUrlAtColumn(int bufferLine, int col)
         {
-            var declared = FindHyperlinkAtColumn(bufferLine, col);
-            if (declared is not null)
+            if (DetectDeclaredLinks && FindHyperlinkAtColumn(bufferLine, col) is { } declared)
                 return declared;
 
             if (!DetectUrls)

@@ -124,7 +124,8 @@ public partial class MainWindow : Window
 | `ClearSelectionOnTyping` | `bool` | `true` | Whether typing drops a mouse selection. Set `false` to keep it while typing; a Shift+arrow selection over the input is still replaced by what is typed |
 | `LinkClickModifiers` | `KeyModifiers` | `Control` | The modifier keys a left click on a link must hold to raise `UrlClicked`. Every one named must be down. A macOS host will usually want `Meta` (Cmd) |
 | `LinkHighlightRequiresModifier` | `bool` | `false` | Underline a link, show the hand cursor and report it in `HoveredLink` only while `LinkClickModifiers` are held. Pressing or releasing the modifier updates it without moving the pointer |
-| `DetectUrls` | `bool` | `true` | Treat text that looks like a URL as a link. Links a program declares with OSC 8 are unaffected |
+| `DetectUrls` | `bool` | `true` | Treat text that looks like a URL as a link. Links a program declares with OSC 8 are governed by `DetectDeclaredLinks` |
+| `DetectDeclaredLinks` | `bool` | `true` | Treat links a program declares with OSC 8 as links. Off, they get no underline, hand cursor, `HoveredLink` or click, and the text beneath is matched as if nothing were declared, so a visible URL there is still found while `DetectUrls` is on |
 | `HoveredLink` | `TerminalLink?` | Read-only | The link highlighted under the pointer: its `Url`, whether it came from OSC 8 (`FromSequence`), and the cells it covers (`Segments`) |
 | `IsAlternateBuffer` | `bool` | Read-only | True while a full-screen application (vim, htop, less) is using the alternate screen buffer |
 | `IsLive` | `bool` | Read-only | True while a PTY is attached and its process has not exited |
