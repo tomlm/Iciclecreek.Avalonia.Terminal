@@ -468,6 +468,31 @@ public class HoveredLinkTests
         finally { window.Close(); }
     }
 
+    /// <summary>
+    /// Pressed on a declared link whose target is also its visible text, released after declared links
+    /// were turned off: the release finds the same url, but as the text match. It is not the link that
+    /// was pressed, so no click is raised, least of all one marked as declared.
+    /// </summary>
+    [AvaloniaTest]
+    public void Turning_declared_links_off_between_press_and_release_raises_no_declared_click()
+    {
+        var (view, window) = LiveView(Link("https://example.com") + "https://example.com" + Link(""));
+        try
+        {
+            var clicks = new List<UrlClickedEventArgs>();
+            view.UrlClicked += (_, e) => clicks.Add(e);
+            var pointer = NewPointer();
+
+            Assert.That(Press(view, pointer, col: 5, KeyModifiers.Control), Is.True, "the press arms the click");
+            view.DetectDeclaredLinks = false;
+            Assert.That(Release(view, pointer, col: 5, KeyModifiers.Control), Is.True,
+                "the release is still consumed, so a mouse-reporting program sees no unmatched up");
+
+            Assert.That(clicks.Select(c => (c.Url, c.FromSequence)), Is.Empty);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaTest]
     public void A_handler_that_throws_does_not_break_the_hover()
     {
@@ -488,16 +513,20 @@ public class HoveredLinkTests
 
     // ---- the wrappers -----------------------------------------------------------------------
 
+    // The two detection switches always take opposite values, so one bound to the other by mistake fails;
+    // both orders run, so each reaches the view at its non-default value.
     [AvaloniaTest]
-    public void The_link_settings_reach_the_view_from_a_control_and_a_window()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void The_link_settings_reach_the_view_from_a_control_and_a_window(bool detectUrls)
     {
         var control = new TerminalControl
         {
             Process = "",
             LinkClickModifiers = KeyModifiers.Meta,
             LinkHighlightRequiresModifier = true,
-            DetectUrls = false,
-            DetectDeclaredLinks = false,
+            DetectUrls = detectUrls,
+            DetectDeclaredLinks = !detectUrls,
         };
         var host = TerminalHost.Show(control);
         var terminalWindow = new TerminalWindow
@@ -505,8 +534,8 @@ public class HoveredLinkTests
             Process = "",
             LinkClickModifiers = KeyModifiers.Alt,
             LinkHighlightRequiresModifier = true,
-            DetectUrls = false,
-            DetectDeclaredLinks = false,
+            DetectUrls = detectUrls,
+            DetectDeclaredLinks = !detectUrls,
         }.Realise();
         try
         {
@@ -518,8 +547,8 @@ public class HoveredLinkTests
             {
                 Assert.That(view.LinkClickModifiers, Is.EqualTo(modifiers));
                 Assert.That(view.LinkHighlightRequiresModifier, Is.True);
-                Assert.That(view.DetectUrls, Is.False);
-                Assert.That(view.DetectDeclaredLinks, Is.False);
+                Assert.That(view.DetectUrls, Is.EqualTo(detectUrls));
+                Assert.That(view.DetectDeclaredLinks, Is.EqualTo(!detectUrls));
             }
         }
         finally
@@ -593,20 +622,36 @@ public class HoveredLinkTests
     private static void Click(TerminalView view, int col, KeyModifiers modifiers)
     {
         var pointer = NewPointer();
-        var at = CellCentre(view, col);
-        view.RaiseEvent(new PointerPressedEventArgs(view, pointer, view, at, 0,
+        Press(view, pointer, col, modifiers);
+        Release(view, pointer, col, modifiers);
+    }
+
+    /// <summary>A left press on a cell of the first row; returns whether the view handled it.</summary>
+    private static bool Press(TerminalView view, Pointer pointer, int col, KeyModifiers modifiers)
+    {
+        var e = new PointerPressedEventArgs(view, pointer, view, CellCentre(view, col), 0,
             new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed),
             modifiers)
         {
             RoutedEvent = InputElement.PointerPressedEvent,
-        });
-        view.RaiseEvent(new PointerReleasedEventArgs(view, pointer, view, at, 0,
+        };
+        view.RaiseEvent(e);
+        Dispatcher.UIThread.RunJobs();
+        return e.Handled;
+    }
+
+    /// <summary>A left release on a cell of the first row; returns whether the view handled it.</summary>
+    private static bool Release(TerminalView view, Pointer pointer, int col, KeyModifiers modifiers)
+    {
+        var e = new PointerReleasedEventArgs(view, pointer, view, CellCentre(view, col), 0,
             new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased),
             modifiers, MouseButton.Left)
         {
             RoutedEvent = InputElement.PointerReleasedEvent,
-        });
+        };
+        view.RaiseEvent(e);
         Dispatcher.UIThread.RunJobs();
+        return e.Handled;
     }
 
     private static void SendKey(TerminalView view, RoutedEvent<KeyEventArgs> routedEvent, Key key, KeyModifiers modifiers)
