@@ -75,6 +75,7 @@
                                        LinkClickModifiers="{TemplateBinding LinkClickModifiers}"
                                        LinkHighlightRequiresModifier="{TemplateBinding LinkHighlightRequiresModifier}"
                                        DetectUrls="{TemplateBinding DetectUrls}"
+                                       DetectDeclaredLinks="{TemplateBinding DetectDeclaredLinks}"
                                        SuppressCursor="{TemplateBinding SuppressCursor}"
                                        OutputReceivedOnReadTask="{TemplateBinding OutputReceivedOnReadTask}"
                                        AutoScrollToBottom="{TemplateBinding AutoScrollToBottom}"

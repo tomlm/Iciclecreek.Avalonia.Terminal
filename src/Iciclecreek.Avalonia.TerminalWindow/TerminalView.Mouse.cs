@@ -213,8 +213,12 @@ namespace Iciclecreek.Terminal
                     var releaseRow = PointerRow(releasePoint.Y);
                     var released = FindUrlAtColumn(_terminal.Buffer.ViewportY + releaseRow, releaseCol);
 
-                    // Only fire if the pointer is still on the same url it was pressed on.
-                    if (released != null && released.Url == pendingUrl.Url)
+                    // Only fire if the pointer is still on the same link it was pressed on: the same url
+                    // AND the same kind. A declared link over its own url text turns into the text match
+                    // when DetectDeclaredLinks goes off between press and release, and reporting that
+                    // click as declared would contradict the setting.
+                    if (released != null && released.Url == pendingUrl.Url &&
+                        released.FromSequence == pendingUrl.FromSequence)
                         UrlClicked?.Invoke(this,
                             new UrlClickedEventArgs(pendingUrl.Url, pendingUrl.FromSequence));
 

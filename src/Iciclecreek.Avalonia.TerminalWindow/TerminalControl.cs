@@ -835,6 +835,19 @@ namespace Iciclecreek.Terminal
             set => SetValue(DetectUrlsProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.DetectDeclaredLinksProperty"/>
+        public static readonly StyledProperty<bool> DetectDeclaredLinksProperty =
+            AvaloniaProperty.Register<TerminalControl, bool>(
+                nameof(DetectDeclaredLinks),
+                defaultValue: true);
+
+        /// <inheritdoc cref="TerminalView.DetectDeclaredLinksProperty"/>
+        public bool DetectDeclaredLinks
+        {
+            get => GetValue(DetectDeclaredLinksProperty);
+            set => SetValue(DetectDeclaredLinksProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.CutAsync"/>
         public Task<bool> CutAsync() => _terminalView?.CutAsync() ?? Task.FromResult(false);
 
