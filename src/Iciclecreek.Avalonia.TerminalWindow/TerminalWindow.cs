@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -483,6 +484,17 @@ namespace Iciclecreek.Terminal
         /// <inheritdoc cref="TerminalView.CaptureSnapshot"/>
         public TerminalSnapshot? CaptureSnapshot(TerminalSnapshotScope scope = TerminalSnapshotScope.Viewport)
             => _terminalControl?.CaptureSnapshot(scope);
+
+        /// <inheritdoc cref="TerminalView.TryReadTerminal"/>
+        public bool TryReadTerminal<T>(Func<XTerm.Terminal, T> read, [MaybeNullWhen(false)] out T result)
+        {
+            VerifyAccess();
+            if (_terminalControl is { } control)
+                return control.TryReadTerminal(read, out result);
+            ArgumentNullException.ThrowIfNull(read);
+            result = default;
+            return false;
+        }
 
         // ---- shell integration, forwarded so a host never has to reach for the inner view ------
 
