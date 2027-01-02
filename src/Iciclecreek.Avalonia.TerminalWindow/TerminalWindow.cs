@@ -478,6 +478,9 @@ namespace Iciclecreek.Terminal
         /// <inheritdoc cref="TerminalView.ClearScreen"/>
         public void ClearScreen() => _terminalControl?.ClearScreen();
 
+        /// <inheritdoc cref="TerminalView.ClearAboveCursor"/>
+        public void ClearAboveCursor() => _terminalControl?.ClearAboveCursor();
+
         /// <inheritdoc cref="TerminalView.ResetEmulator"/>
         public void ResetEmulator() => _terminalControl?.ResetEmulator();
 
