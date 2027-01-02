@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -431,6 +432,19 @@ namespace Iciclecreek.Terminal
             set => SetValue(DetectUrlsProperty, value);
         }
 
+        /// <inheritdoc cref="TerminalView.DetectDeclaredLinksProperty"/>
+        public static readonly StyledProperty<bool> DetectDeclaredLinksProperty =
+            AvaloniaProperty.Register<TerminalWindow, bool>(
+                nameof(DetectDeclaredLinks),
+                defaultValue: true);
+
+        /// <inheritdoc cref="TerminalView.DetectDeclaredLinksProperty"/>
+        public bool DetectDeclaredLinks
+        {
+            get => GetValue(DetectDeclaredLinksProperty);
+            set => SetValue(DetectDeclaredLinksProperty, value);
+        }
+
         /// <inheritdoc cref="TerminalView.CutAsync"/>
         public Task<bool> CutAsync() => _terminalControl?.CutAsync() ?? Task.FromResult(false);
 
@@ -473,6 +487,17 @@ namespace Iciclecreek.Terminal
         /// <inheritdoc cref="TerminalView.CaptureSnapshot"/>
         public TerminalSnapshot? CaptureSnapshot(TerminalSnapshotScope scope = TerminalSnapshotScope.Viewport)
             => _terminalControl?.CaptureSnapshot(scope);
+
+        /// <inheritdoc cref="TerminalView.TryReadTerminal"/>
+        public bool TryReadTerminal<T>(Func<XTerm.Terminal, T> read, [MaybeNullWhen(false)] out T result)
+        {
+            VerifyAccess();
+            if (_terminalControl is { } control)
+                return control.TryReadTerminal(read, out result);
+            ArgumentNullException.ThrowIfNull(read);
+            result = default;
+            return false;
+        }
 
         // ---- shell integration, forwarded so a host never has to reach for the inner view ------
 
@@ -1086,6 +1111,7 @@ namespace Iciclecreek.Terminal
             _terminalControl.Bind(TerminalControl.LinkClickModifiersProperty, this.GetObservable(LinkClickModifiersProperty));
             _terminalControl.Bind(TerminalControl.LinkHighlightRequiresModifierProperty, this.GetObservable(LinkHighlightRequiresModifierProperty));
             _terminalControl.Bind(TerminalControl.DetectUrlsProperty, this.GetObservable(DetectUrlsProperty));
+            _terminalControl.Bind(TerminalControl.DetectDeclaredLinksProperty, this.GetObservable(DetectDeclaredLinksProperty));
             _terminalControl.Bind(TerminalControl.SuppressCursorProperty, this.GetObservable(SuppressCursorProperty));
             _terminalControl.Bind(TerminalControl.OutputReceivedOnReadTaskProperty, this.GetObservable(OutputReceivedOnReadTaskProperty));
             _terminalControl.Bind(TerminalControl.AutoScrollToBottomProperty, this.GetObservable(AutoScrollToBottomProperty));

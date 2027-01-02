@@ -124,7 +124,8 @@ public partial class MainWindow : Window
 | `ClearSelectionOnTyping` | `bool` | `true` | Whether typing drops a mouse selection. Set `false` to keep it while typing; a Shift+arrow selection over the input is still replaced by what is typed |
 | `LinkClickModifiers` | `KeyModifiers` | `Control` | The modifier keys a left click on a link must hold to raise `UrlClicked`. Every one named must be down. A macOS host will usually want `Meta` (Cmd) |
 | `LinkHighlightRequiresModifier` | `bool` | `false` | Underline a link, show the hand cursor and report it in `HoveredLink` only while `LinkClickModifiers` are held. Pressing or releasing the modifier updates it without moving the pointer |
-| `DetectUrls` | `bool` | `true` | Treat text that looks like a URL as a link. Links a program declares with OSC 8 are unaffected |
+| `DetectUrls` | `bool` | `true` | Treat text that looks like a URL as a link. Links a program declares with OSC 8 are governed by `DetectDeclaredLinks` |
+| `DetectDeclaredLinks` | `bool` | `true` | Treat links a program declares with OSC 8 as links. Off, they get no underline, hand cursor, `HoveredLink` or click, and the text beneath is matched as if nothing were declared, so a visible URL there is still found while `DetectUrls` is on |
 | `HoveredLink` | `TerminalLink?` | Read-only | The link highlighted under the pointer: its `Url`, whether it came from OSC 8 (`FromSequence`), and the cells it covers (`Segments`) |
 | `IsAlternateBuffer` | `bool` | Read-only | True while a full-screen application (vim, htop, less) is using the alternate screen buffer |
 | `IsLive` | `bool` | Read-only | True while a PTY is attached and its process has not exited |
@@ -147,6 +148,7 @@ public partial class MainWindow : Window
 | `ResetEmulator()` | Reset screen and modes without restarting the process, then follow the tail if enabled |
 | `ClearAboveCursor()` | For a program that is still running: erases the scrollback and deletes the rows above the cursor, so the cursor's row becomes the first row and the rows below it move up with it. The program is not told. Does nothing on the alternate screen. Call it on the UI thread |
 | `CaptureSnapshot(scope)` | Capture terminal text, selection and colours while the process continues running |
+| `TryReadTerminal(read, out result)` | On the UI thread, run a short, read-only function against the emulator, serialized with output, so the cursor, screen, shell-integration state, rows and marks it reads agree. Return plain values, never wait inside it, and use `CaptureSnapshot` to export text. False before initialisation or after disposal |
 | `AttachConnection(IPtyConnection)` | Drives the terminal from a PTY the caller owns. Throws if the template has not been applied |
 | `DetachConnection()` | Stops following the current connection and hands it back, without stopping the process |
 | `WaitForExit(int ms)` | Waits for the terminal process to exit or for the specified timeout to elapse |
