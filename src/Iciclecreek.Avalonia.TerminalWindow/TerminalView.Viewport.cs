@@ -758,6 +758,8 @@ namespace Iciclecreek.Terminal
                 _windowInfoSource.PropertyChanged += OnWindowInfoSourcePropertyChanged;
 
             PublishWindowInfo();
+            TrackVisualAttachment(attached: true);
+            ScheduleVisibilitySync();
         }
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -773,6 +775,8 @@ namespace Iciclecreek.Terminal
             if (_windowInfoSource is not null)
                 _windowInfoSource.PropertyChanged -= OnWindowInfoSourcePropertyChanged;
             _windowInfoSource = null;
+            TrackVisualAttachment(attached: false);
+            ScheduleVisibilitySync();
         }
 
         private void OnWindowInfoSourceMoved(object? sender, PixelPointEventArgs e) => PublishWindowInfo();
@@ -781,6 +785,12 @@ namespace Iciclecreek.Terminal
         {
             if (e.Property == Window.WindowStateProperty || e.Property == Window.TitleProperty)
                 PublishWindowInfo();
+
+            // Minimised or restored. The window is followed with this subscription, so a view that moves
+            // to another window stops hearing the old one here. Hidden and shown arrive with every other
+            // IsVisible change, through ObserveAncestorVisibility.
+            if (e.Property == Window.WindowStateProperty)
+                ScheduleVisibilitySync();
         }
 
         /// <summary>
