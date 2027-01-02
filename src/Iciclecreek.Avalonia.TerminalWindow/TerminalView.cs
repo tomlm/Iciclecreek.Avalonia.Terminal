@@ -2309,7 +2309,8 @@ namespace Iciclecreek.Terminal
         /// the scrollback is erased; the rows above the cursor are deleted, not blanked; the rows added at
         /// the bottom are blank in the default colours, not the program's current background; the cursor
         /// keeps its column (and a pending wrap) on the first row; every Kitty placement and Sixel picture on
-        /// the screen is removed; the selection is cleared; the view ends at the bottom. Search results,
+        /// the screen is removed; the selection is cleared, and a <see cref="SelectInputAsync"/> still waiting
+        /// gives up and returns false; the view ends at the bottom. Search results,
         /// prompt marks and links on the rows that remain move with their rows.</para>
         /// <para>The program's scroll region, margins and origin mode are kept as they were. A cursor row
         /// that continued a wrapped line no longer does, since the row it continued is gone. A cursor saved
