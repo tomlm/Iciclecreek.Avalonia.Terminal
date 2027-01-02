@@ -7,6 +7,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -887,6 +888,19 @@ namespace Iciclecreek.Terminal
         /// <inheritdoc cref="TerminalView.CaptureSnapshot"/>
         public TerminalSnapshot? CaptureSnapshot(TerminalSnapshotScope scope = TerminalSnapshotScope.Viewport)
             => _terminalView?.CaptureSnapshot(scope);
+
+        /// <inheritdoc cref="TerminalView.TryReadTerminal"/>
+        public bool TryReadTerminal<T>(Func<XTerm.Terminal, T> read, [MaybeNullWhen(false)] out T result)
+        {
+            // Checked here too, so a call off the UI thread is refused before the template is applied.
+            VerifyAccess();
+            ArgumentNullException.ThrowIfNull(read);
+            // Not after Dispose, even though a template applied since then installs a fresh view.
+            if (!_disposed && _terminalView is { } view)
+                return view.TryReadTerminal(read, out result);
+            result = default;
+            return false;
+        }
 
         // ---- shell integration, forwarded so a host never has to reach for the inner view ------
 

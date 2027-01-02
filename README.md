@@ -147,6 +147,7 @@ public partial class MainWindow : Window
 | `ScrollToTop()` / `ScrollToBottom()` | Jump to the oldest line, or back to the live output |
 | `ResetEmulator()` | Reset screen and modes without restarting the process, then follow the tail if enabled |
 | `CaptureSnapshot(scope)` | Capture terminal text, selection and colours while the process continues running |
+| `TryReadTerminal(read, out result)` | On the UI thread, run a short, read-only function against the emulator, serialized with output, so the cursor, screen, shell-integration state, rows and marks it reads agree. Return plain values, never wait inside it, and use `CaptureSnapshot` to export text. False before initialisation or after disposal |
 | `AttachConnection(IPtyConnection)` | Drives the terminal from a PTY the caller owns. Throws if the template has not been applied |
 | `DetachConnection()` | Stops following the current connection and hands it back, without stopping the process |
 | `WaitForExit(int ms)` | Waits for the terminal process to exit or for the specified timeout to elapse |
