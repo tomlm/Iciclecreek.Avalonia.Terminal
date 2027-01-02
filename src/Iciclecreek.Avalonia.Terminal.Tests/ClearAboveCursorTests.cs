@@ -555,7 +555,6 @@ public class ClearAboveCursorTests
         window.UpdateLayout();
         try
         {
-            view.AttachConnection(new RecordingConnection());
             view.Focus();
             view.Terminal.Write("see https://example.com now\r\n\r\nrunning");
             Dispatcher.UIThread.RunJobs();
@@ -613,14 +612,5 @@ public class ClearAboveCursorTests
     }
 
     private static global::Avalonia.Point CellCentre(TerminalView view, int col)
-        => new(Math.Max(0, view.GutterWidth) + (col + 0.5) * Field(view, "_charWidth"),
-               0.5 * Field(view, "_charHeight"));
-
-    private static double Field(TerminalView view, string name)
-    {
-        var f = typeof(TerminalView).GetField(name,
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        Assert.That(f, Is.Not.Null, $"{name} has been renamed; this test needs updating");
-        return Convert.ToDouble(f!.GetValue(view));
-    }
+        => new(Math.Max(0, view.GutterWidth) + (col + 0.5) * view.CharWidth, 0.5 * view.CharHeight);
 }

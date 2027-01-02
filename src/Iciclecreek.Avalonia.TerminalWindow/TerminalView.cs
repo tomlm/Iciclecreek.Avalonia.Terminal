@@ -2350,6 +2350,10 @@ namespace Iciclecreek.Terminal
                 _inputStartRow = _inputStartRow >= removed ? _inputStartRow - removed : -1;
                 _lastOutputRow = _lastOutputRow >= removed ? _lastOutputRow - removed : -1;
 
+                // With the cursor already on the first row, the trim count rises by exactly what the
+                // viewport falls, so a pending select's context would otherwise compare equal.
+                _promptGeneration++;
+
                 // A capture is keyed on the viewport's top row, which can be the same number before and
                 // after, and one taken before the clear would be drawn while a write is in progress.
                 _frameCapture.InvalidateAll();
