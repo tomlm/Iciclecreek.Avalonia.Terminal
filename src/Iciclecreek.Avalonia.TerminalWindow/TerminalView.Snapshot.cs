@@ -90,9 +90,9 @@ public partial class TerminalView
     /// <item>return plain values, such as strings, numbers or copied mark lists, rather than
     /// <c>BufferLine</c> or buffer objects, which output keeps rewriting after it returns.</item>
     /// </list>
-    /// <para>An exception thrown by <paramref name="read"/> reaches the caller after the lock is
-    /// released. Calls may nest. To export text, use <see cref="CaptureSnapshot"/>, which copies
-    /// rows and holds the lock only for the copy.</para>
+    /// <para>An exception thrown by <paramref name="read"/> propagates to the caller, and this
+    /// call's hold on the lock is released as it unwinds. Calls may nest. To export text, use
+    /// <see cref="CaptureSnapshot"/>, which copies rows and holds the lock only for the copy.</para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">Called off the UI thread.</exception>
     public bool TryReadTerminal<T>(Func<XTerm.Terminal, T> read, [MaybeNullWhen(false)] out T result)

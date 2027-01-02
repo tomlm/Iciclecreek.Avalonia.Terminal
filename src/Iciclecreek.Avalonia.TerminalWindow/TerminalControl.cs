@@ -894,9 +894,10 @@ namespace Iciclecreek.Terminal
         {
             // Checked here too, so a call off the UI thread is refused before the template is applied.
             VerifyAccess();
-            if (_terminalView is { } view)
-                return view.TryReadTerminal(read, out result);
             ArgumentNullException.ThrowIfNull(read);
+            // Not after Dispose, even though a template applied since then installs a fresh view.
+            if (!_disposed && _terminalView is { } view)
+                return view.TryReadTerminal(read, out result);
             result = default;
             return false;
         }

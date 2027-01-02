@@ -66,13 +66,26 @@ public class TryReadTerminalTests
     [AvaloniaTest]
     public void Cursor_rows_marks_and_shell_state_read_together_agree_while_output_streams()
     {
-        const int prompts = 300;
+        const int prompts = 300, holdAt = 150;
         using var view = new TerminalView { Process = "" };
         var host = TerminalHost.Show(view);
         var pty = new PushConnection();
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var chunks = 0;
         try
         {
             view.AttachConnection(pty);
+            // One push is one read, so this stops the reader, outside the lock, before chunk holdAt:
+            // a read part way through is certain rather than left to scheduling.
+            view.BeforeChunkConsumed = () =>
+            {
+                if (Interlocked.Increment(ref chunks) == holdAt + 1)
+                {
+                    held.Set();
+                    release.Wait(HangGuard);
+                }
+            };
             // Each chunk passes through states where the shell is running and the cursor sits on an
             // unmarked output line, and ends with the cursor after a new marked prompt, waiting for input.
             var writer = Task.Run(() =>
@@ -85,11 +98,11 @@ public class TryReadTerminalTests
             {
                 ShellIntegrationMark.CommandFinished, ShellIntegrationMark.PromptStart, ShellIntegrationMark.CommandStart,
             };
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            int last = -1, reads = 0;
-            while (last < prompts - 1)
+            var reads = 0;
+
+            // The prompt the cursor is after, once every part of the read agrees.
+            int ReadPrompt()
             {
-                Assert.That(clock.Elapsed, Is.LessThan(HangGuard), $"output stopped at prompt {last}");
                 Assert.That(view.TryReadTerminal(t =>
                 {
                     var buffer = t.Buffer;
@@ -97,10 +110,6 @@ public class TryReadTerminalTests
                     return (Text: line?.TranslateToString(true) ?? "", buffer.X,
                         Marks: line?.Marks.Select(m => m.Kind).ToArray() ?? [], t.ShellIntegrationState);
                 }, out var read), Is.True);
-                Dispatcher.UIThread.RunJobs();
-
-                if (read.ShellIntegrationState is null)
-                    continue;   // before the first chunk
 
                 reads++;
                 Assert.That(read.Text, Does.Match(@"^P\d+$"), $"cursor row at read {reads}");
@@ -108,7 +117,21 @@ public class TryReadTerminalTests
                 Assert.That(read.Marks, Is.EqualTo(expectedMarks), $"marks on '{read.Text}'");
                 Assert.That(read.ShellIntegrationState, Is.EqualTo(ShellIntegrationMark.CommandStart),
                     $"shell state on '{read.Text}'");
-                var prompt = int.Parse(read.Text[1..]);
+                return int.Parse(read.Text[1..]);
+            }
+
+            // Chunks before holdAt are written and the rest are waiting.
+            Assert.That(held.Wait(HangGuard), Is.True, "the reader never reached the held chunk");
+            Assert.That(ReadPrompt(), Is.EqualTo(holdAt - 1), "the read part way through");
+            release.Set();
+
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var last = holdAt - 1;
+            while (last < prompts - 1)
+            {
+                Assert.That(clock.Elapsed, Is.LessThan(HangGuard), $"output stopped at prompt {last}");
+                var prompt = ReadPrompt();
+                Dispatcher.UIThread.RunJobs();
                 Assert.That(prompt, Is.GreaterThanOrEqualTo(last));
                 last = prompt;
             }
@@ -116,6 +139,9 @@ public class TryReadTerminalTests
         }
         finally
         {
+            // Never leave the reader held, whatever failed above.
+            view.BeforeChunkConsumed = null;
+            release.Set();
             pty.Done();
             host.Close();
         }
@@ -217,6 +243,34 @@ public class TryReadTerminalTests
         {
             host.Close();
             window.Close();
+        }
+    }
+
+    [AvaloniaTest]
+    public void Control_and_window_disposed_before_their_template_have_nothing_to_read_once_shown()
+    {
+        var called = false;
+        Func<XTerm.Terminal, int> read = _ => { called = true; return 1; };
+        var control = new TerminalControl { Process = "" };
+        var window = new TerminalWindow { Process = "" };
+        control.Dispose();
+        window.Dispose();
+        var host = TerminalHost.Show(control);
+        try
+        {
+            window.Realise();
+            Assert.That(control.View().Terminal, Is.Not.Null, "showing the control gave it a fresh view");
+            Assert.That(control.TryReadTerminal(read, out var fromControl), Is.False);
+            Assert.That(fromControl, Is.Zero);
+            Assert.That(window.TryReadTerminal(read, out var fromWindow), Is.False);
+            Assert.That(fromWindow, Is.Zero);
+            Assert.That(called, Is.False);
+        }
+        finally
+        {
+            host.Close();
+            window.Close();
+            control.Dispose();
         }
     }
 
