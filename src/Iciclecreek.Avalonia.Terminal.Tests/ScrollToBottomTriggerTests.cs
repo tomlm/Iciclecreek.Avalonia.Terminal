@@ -328,6 +328,32 @@ public class ScrollToBottomTriggerTests
         Assert.That(view.Terminal.Selection.HasSelection, Is.False);
     }
 
+    /// <summary>
+    /// With the cursor already on the first row, ClearAboveCursor moves the scrollback's rows into the trim
+    /// count and the viewport to zero, so every value a pending select compares comes out the same. The
+    /// select must still give up rather than bring back a selection the clear removed.
+    /// </summary>
+    [AvaloniaTest]
+    public async Task ClearAboveCursor_invalidates_a_pending_select_with_the_cursor_on_the_first_row()
+    {
+        using var session = new Session(None);
+        var view = session.View;
+        view.Terminal.Write("\u001b[H$ \u001b]133;B\ahello");
+        Assert.That(view.MaxScrollback, Is.GreaterThan(0), "sanity: scrollback above the cursor");
+        view.InputSent += Clear;
+        void Clear(object? sender, string text)
+        {
+            view.InputSent -= Clear;
+            view.ClearAboveCursor();
+        }
+
+        Assert.That(await view.SelectInputAsync(), Is.False);
+        Assert.That(view.MaxScrollback, Is.Zero, "sanity: the clear ran");
+        Assert.That(view.Terminal.Selection.HasSelection, Is.False);
+        Assert.That(view.CurrentLineText, Is.EqualTo("$ hello"));
+        Assert.That(view.InputStart, Is.EqualTo((0, 2)), "the input start still points at the prompt's row");
+    }
+
     [AvaloniaTest]
     public void A_new_prompt_on_the_same_row_retires_the_old_keyboard_selection()
     {
